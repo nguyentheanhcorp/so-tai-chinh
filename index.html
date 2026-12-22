@@ -300,6 +300,20 @@ details.card>summary{cursor:pointer}
 .ck-item{padding:10px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
 .ck-item:last-of-type{border-bottom:0}
 .rc-row>*{min-width:0;width:100%}.rc-row>.btn{width:auto}
+
+.rc-todos{display:grid;gap:8px}
+.rc-todo{border:1px solid var(--line);border-left:5px solid var(--muted);border-radius:10px;padding:10px 12px;display:grid;gap:6px;background:var(--surface)}
+.rc-todo.short{border-left-color:var(--bad)}.rc-todo.over{border-left-color:var(--warn)}
+.rc-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.rc-top .rc-n{font-weight:700}
+.rc-nums{font-variant-numeric:tabular-nums;font-size:14px}.rc-nums b{font-size:16px}
+.rc-act{align-items:flex-start;gap:6px}.rc-mini>summary{cursor:pointer;font-size:13px;color:var(--muted);padding:5px 4px}.rc-mini[open]{flex-basis:100%}
+.rc-alldone{padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--good) 12%,var(--surface));color:var(--good);font-weight:600}
+.rc-dones{display:grid;gap:4px;margin-top:6px}
+.rc-done{border:1px solid var(--line);border-radius:8px}
+.rc-done>summary{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:7px 10px;cursor:pointer;list-style:none;font-size:14px}
+.rc-done>summary::-webkit-details-marker{display:none}.rc-dv{font-variant-numeric:tabular-nums;color:var(--muted)}
+.rc-verdict{font-size:17px;font-weight:700;padding:6px 10px;border-radius:8px;margin-bottom:4px;background:var(--surface2)}
+.rc-verdict.match{background:color-mix(in srgb,var(--good) 12%,var(--surface))}.rc-verdict.short{background:color-mix(in srgb,var(--bad) 12%,var(--surface))}.rc-verdict.over{background:color-mix(in srgb,var(--warn) 12%,var(--surface))}
 </style>
 <div class="shell">
   <div class="proto" id="sync" role="status" data-tone="">Đang kết nối…</div>
@@ -1629,7 +1643,7 @@ function rcLastOk(k){
   return null;
 }
 const RC_ST={ok:['Khớp','good'],short:['Thiếu','bad'],over:['Thừa','warn'],none:['Chưa đối soát',''],idle:['Không biến động','info']};
-const RC_SST={ok:['Khớp','good'],unsplit:['Chưa chia','warn'],oversplit:['Chia quá','bad'],none:['Chưa đối soát',''],untracked:['Chưa kê khai','']};
+const RC_SST={ok:['Khớp','good'],short:['Thiếu','bad'],over:['Thừa','warn'],unsplit:['Chưa chia','warn'],oversplit:['Chia quá','bad'],none:['Chưa đối soát',''],untracked:['Chưa kê khai','']};
 const rcOk=x=>x.status==='ok'||x.status==='idle';
 /* trạng thái một quỹ (Theo quỹ) */
 function rcFundState(k){
@@ -1672,8 +1686,14 @@ function rcSrcState(s,FS,trackedIds){
     if(multi.length)why.push('Quỹ nằm ở nhiều nguồn, có nguồn khác chưa xác nhận hôm nay: '+multi.join(', ')+'.');
     return Object.assign(base,{status:'none',moved:moved.length>0,reason:why.join(' ')});
   }
-  const d=base.diff;
-  return Object.assign(base,{status:d===0?'ok':d>0?'unsplit':'oversplit',reason:d===0?(base.auto?(parts.length?'Tự cộng từ quỹ.':'Không có tiền của quỹ nào.'):'Số dư thực tế khớp tổng phần chia.'):d>0?'Còn '+vnd(d)+' chưa chia vào quỹ nào.':'Chia vào quỹ nhiều hơn tiền thật '+vnd(-d)+'.'});
+  /* so với sổ: phần lệch của quỹ (thực tế − sổ) tính cho nguồn giữ quỹ đó (quỹ ở nhiều nguồn: tính cho nguồn kê khai sau cùng) */
+  let gap=0;const why=[];
+  parts.forEach(p=>{const fs=FS[p.f.key];if(fs.status!=='short'&&fs.status!=='over')return;
+    const last=fs.cells.slice().sort((a,b)=>String(b.c.at).localeCompare(String(a.c.at)))[0];if(!last||last.s.id!==s.id)return;
+    const g=fs.actual-fs.book;gap+=g;why.push(`${p.f.name}: sổ ${vnd(fs.book)}, thực tế ${vnd(fs.actual)}${fs.cells.length>1?' (cộng mọi nguồn)':''} → ${g<0?'thiếu':'thừa'} ${vnd(Math.abs(g))}.`);});
+  const split=base.diff,book=alloc-gap,d=base.actual-book;
+  if(split)why.push(split>0?`Số dư thật nhiều hơn phần đã chia vào quỹ ${vnd(split)} (tiền chưa thuộc quỹ nào).`:`Đã chia vào quỹ nhiều hơn số dư thật ${vnd(-split)}.`);
+  return Object.assign(base,{book,split,diff:d,status:d===0?'ok':d<0?'short':'over',reason:d===0?(split===0&&!gap?(base.auto?'Khớp sổ (lấy theo phần chia của từng quỹ).':'Số dư thật khớp sổ.'):why.join(' ')):why.join(' ')});
 }
 function rcAll(){
   const funds=RC_FUNDS.map(f=>rcFundState(f.key)),FS={};funds.forEach(x=>FS[x.k]=x);
@@ -1709,44 +1729,56 @@ function rcBars(book,actual,status){
 }
 const fAct=x=>x.status==='none'?null:x.actual;           /* thực tế của quỹ (null = chưa đối soát) */
 const fDiff=x=>x.status==='none'?null:x.status==='idle'?0:x.actual-x.book;
-const sLive=x=>x.status==='ok'||x.status==='unsplit'||x.status==='oversplit';
+const sLive=x=>x.status==='ok'||x.status==='short'||x.status==='over'||x.status==='unsplit'||x.status==='oversplit';
 /* ---------- khối danh sách: mục cần xem luôn hiện, phần còn lại gập trong "Xem thêm" ---------- */
-function rcPick(units,amt,pri,attn){
-  const by=RCF.sort==='recent'?(a,b)=>(b.last||'').localeCompare(a.last||'')||amt(b)-amt(a):RCF.sort==='freq'?(a,b)=>b.n30-a.n30||amt(b)-amt(a):(a,b)=>amt(b)-amt(a);
-  const sorted=units.slice().sort((a,b)=>pri(a)-pri(b)||by(a,b));
-  const show=new Set(sorted.filter(u=>pri(u)===0||attn(u)));if(!show.size)sorted.slice(0,3).forEach(u=>show.add(u));
-  return {main:sorted.filter(u=>show.has(u)),more:sorted.filter(u=>!show.has(u))};
+const rcGap=(d)=>d===0?'<b class="tone-good">Khớp</b>':d<0?`<b class="tone-bad">Thiếu ${vnd(-d)}</b>`:`<b class="tone-warn">Thừa ${vnd(d)}</b>`;
+/* danh sách gọn: mục cần làm ở trên (nút bấm hiện sẵn), mục đã khớp gập lại */
+function rcBoard(title,tools,todo,done,untracked,todoFn,doneFn,emptyMsg){
+  const rank=u=>u.status==='short'||u.status==='over'?0:1;
+  todo=todo.slice().sort((a,b)=>rank(a)-rank(b)||Math.abs(b.diff||0)-Math.abs(a.diff||0)||(b.book||0)-(a.book||0));
+  done=done.slice().sort((a,b)=>(b.book||0)-(a.book||0));
+  return `<section class="card"><div class="ch"><h2>${title}</h2>${tools||''}</div>
+  ${todo.length?`<p class="small" style="margin:2px 0 8px"><b>${todo.length} mục cần làm.</b> Bấm nút xanh ở từng mục.</p><div class="rc-todos">${todo.map(todoFn).join('')}</div>`:`<div class="rc-alldone">✓ ${emptyMsg}</div>`}
+  ${done.length?`<details class="rc-more"${todo.length?'':' open'}><summary>✓ Đã khớp (${done.length})</summary><div class="rc-dones">${done.map(doneFn).join('')}</div></details>`:''}
+  ${untracked&&untracked.length?`<details class="rc-more"><summary>Nguồn chưa theo dõi (${untracked.length})</summary><p class="note" style="margin:4px 0">Chưa tính vào đối soát. Nếu nguồn có giữ tiền của quỹ thì kê khai, không dùng thì ngừng sử dụng.</p><div class="rc-dones">${untracked.map(doneFn).join('')}</div></details>`:''}</section>`;
 }
-function rcListBlock(title,label,P,itemFn,intro,tools,cols){
-  return `<section class="card"><div class="ch"><h2>${title}</h2>${tools||''}</div><p class="note">${intro}</p>
-  <div class="filters" style="margin-top:8px"><label>Sắp xếp<select data-rcf="sort">${opts([['amount','Số tiền lớn trước'],['recent','Mới biến động trước'],['freq','Thường dùng nhất (30 ngày qua)']],RCF.sort)}</select></label></div>
-  <div class="rc-list" style="margin-top:10px"><div class="rc-head">${rcCols(label,cols[0],cols[1],[cols[2]],'Trạng thái',cols)}</div>${P.main.map(itemFn).join('')||'<p class="muted">Không có mục phù hợp.</p>'}</div>
-  ${P.more.length?`<details class="rc-more"><summary>Xem thêm ${P.more.length} mục số nhỏ hoặc ít biến động</summary><div class="rc-list">${P.more.map(itemFn).join('')}</div></details>`:''}</section>`;
+function rcTodoCard(o){ /* o: {cls,name,tag,status,nums,why,btn,more} */
+  return `<div class="rc-todo ${o.cls}" data-rc="${esc(o.id)}"><div class="rc-top"><span class="rc-n">${o.name}${o.tag||''}</span>${o.status}</div>${o.nums?`<div class="rc-nums">${o.nums}</div>`:''}${o.why?`<div class="note">${o.why}</div>`:''}<div class="row rc-act">${o.btn||''}${o.more?`<details class="rc-mini"><summary>Chi tiết</summary><div class="rc-b">${o.more}</div></details>`:''}</div></div>`;
+}
+function rcDoneRow(o){
+  return `<details class="rc-done" data-rc="${esc(o.id)}"${RCOPEN[o.id]?' open':''}><summary><span class="rc-n">${o.name}</span><span class="rc-dv">${o.amt}</span>${o.status}</summary><div class="rc-b">${o.more||''}</div></details>`;
 }
 /* ---------- một quỹ ---------- */
-function rcFundItem(x){
-  const a=fAct(x),d=fDiff(x),key=x.k;
+function rcFundWhere(x){
   const where=x.cells.length?x.cells.map(c=>`<li><span>${esc(c.s.name)}<div class="note">xác nhận ${c.c.date?dmy(c.c.date):'—'}${c.c.date===TODAY&&c.c.bookAt!==x.book?' · sổ lúc đó '+vnd(c.c.bookAt):''}</div></span><b>${vnd(c.c.amount)}</b></li>`).join('')
     :(x.idle?x.idle.it.lines.map(l=>`<li><span>${esc(l.name||rcSrcName(l.src))}<div class="note">theo bản ghi ${esc(x.idle.r.code)}</div></span><b>${vnd(l.amount)}</b></li>`).join(''):'');
-  const stale=x.status==='none'?`<p class="note tone-warn"><b>Chưa đối soát.</b> ${esc(x.reason)}</p>`:'';
-  const skipN=x.status==='idle'?`<p class="note">Quỹ Saving chỉ cần đối soát khi có phân bổ, chi, trả nợ hoặc chuyển quỹ dính tới nó. Từ lần đối soát khớp gần nhất ${dmy(x.idle.r.date).slice(0,5)} chưa có biến động nào, nên hôm nay không bắt đối soát lại.</p>`:'';
-  const pend=rcPending(key)>0?`<p class="note">Đã phân bổ ${vnd(rcPending(key))} nhưng chưa xác nhận chuyển vào quỹ này, nên chưa nằm trong số dư theo sổ.${x.status==='over'&&a-x.book===rcPending(key)?' Số thừa bằng đúng khoản này.':''}</p>`:'';
-  const hint=x.status==='short'||x.status==='over'?`<p class="note">Chỉ cảnh báo để bạn kiểm tra. Ứng dụng không tự điều chỉnh số liệu và không tạo giao dịch bù trừ. Nghi có khoản chưa ghi thì tìm ở Nhật ký thu - chi.</p>`:'';
-  return `<details class="rc-f" data-rc="f:${esc(key)}"${RCOPEN['f:'+key]?' open':''}><summary>${rcCols(esc(x.f.name)+' '+kindTag(cat(key.split(':')[0]))+(x.cells.length&&a!=null?' <span class="tag">tự cộng từ nguồn tiền</span>':'')+rcBars(x.book,a,x.status)+actNote(x),vnd(x.book),a==null?'—':vnd(a),[sgn(d),rcTone(x.status)],rcPillF(x.status))}</summary>
-  <div class="rc-b"><h4 class="rec-h">Tiền của quỹ đang nằm ở${x.status==='none'?' (theo kê khai gần nhất)':''}</h4><ul class="list">${where||'<li class="muted">Chưa có nguồn nào chia tiền cho quỹ này.</li>'}</ul><p class="note">Số này đồng bộ với kê khai theo nguồn tiền: nhập ở đây hay ở nguồn đều ghi vào cùng một bảng, bên kia tự cập nhật.</p>${skipN}${stale}${pend}${hint}
-  ${mgr(`<div class="row" style="margin-top:8px"><button class="btn btn-sm btn-primary" data-act="rc-fund" data-id="${esc(key)}">Kê khai / sửa nguồn của quỹ</button></div>`)}</div></details>`;
+  const pend=rcPending(x.k)>0?`<p class="note">Đã phân bổ ${vnd(rcPending(x.k))} nhưng chưa xác nhận chuyển vào quỹ, nên chưa nằm trong số theo sổ.</p>`:'';
+  return `<h4 class="rec-h">Tiền của quỹ đang nằm ở</h4><ul class="list">${where||'<li class="muted">Chưa có nguồn nào.</li>'}</ul>${pend}`;
+}
+const fundTodo=x=>x.status==='none'||x.status==='short'||x.status==='over';
+function rcFundItem(x){
+  const key=x.k,bad=x.status==='short'||x.status==='over',btn=mgr(`<button class="btn btn-sm btn-primary" data-act="rc-fund" data-id="${esc(key)}">${bad?'Kê khai lại':'Kê khai quỹ này'}</button>`)+(bad?`<button class="btn btn-sm" data-act="nav" data-view="nhat-ky">Dò ở Nhật ký</button>`:'');
+  if(fundTodo(x))return rcTodoCard({id:'f:'+key,cls:bad?CLS[x.status]:'',name:esc(x.f.name),tag:' '+kindTag(cat(key.split(':')[0])),status:rcPillF(x.status),
+    nums:bad?`Theo sổ ${vnd(x.book)} · Thực tế ${vnd(x.actual)} · ${rcGap(x.actual-x.book)}`:`Theo sổ ${vnd(x.book)}`,
+    why:bad?'Tiền thật '+(x.status==='short'?'ít':'nhiều')+' hơn sổ. Nghi có khoản chưa ghi hoặc ghi sai số thì dò ở Nhật ký thu - chi.':esc(x.reason),btn,more:rcFundWhere(x)});
+  return rcDoneRow({id:'f:'+key,name:'✓ '+esc(x.f.name),amt:vnd(x.status==='idle'?x.book:x.actual),status:rcPillF(x.status),
+    more:(x.status==='idle'?`<p class="note">${esc(x.reason)}</p>`:'')+rcFundWhere(x)+mgr(`<div class="row" style="margin-top:6px"><button class="btn btn-sm" data-act="rc-fund" data-id="${esc(key)}">Sửa kê khai</button></div>`)});
 }
 /* ---------- một nguồn ---------- */
+function rcSrcParts(u,X){
+  const fl=u.parts.map(p=>{const fs=X.FS[p.f.key];return `<li><span>${esc(p.f.name)} ${kindTag(cat(p.f.key.split(':')[0]))}<div class="note">sổ của quỹ ${vnd(fs.book)}${fs.cells.length>1?' (chia ở '+fs.cells.length+' nguồn)':''} · ${RC_ST[fs.status][0].toLowerCase()}</div></span><b>${vnd(p.amt)}</b></li>`;}).join('')||'<li class="muted">Chưa chia tiền vào quỹ nào.</li>';
+  return `<h4 class="rec-h">Số dư này thuộc quỹ nào</h4><ul class="list">${fl}</ul>${u.decl&&u.decl.date===TODAY?`<p class="note">${u.decl.actual!=null?'Số dư thật đã nhập: '+vnd(u.decl.actual):'Chưa nhập số dư thật, lấy theo phần chia của từng quỹ'}${u.decl.note?' · '+esc(u.decl.note):''}</p>`:''}`;
+}
+const srcTodo=u=>u.status==='none'||u.status==='short'||u.status==='over';
 function rcSrcItem(u,X){
-  const un=u.status==='untracked',live=sLive(u),inactive=!u.s.active;
-  const fl=u.parts.map(p=>`<li><span>${esc(p.f.name)} ${kindTag(cat(p.f.key.split(':')[0]))} <span class="note">sổ ${vnd(X.FS[p.f.key].book)} · xác nhận ${dmy(p.c.date).slice(0,5)}</span></span><b>${vnd(p.amt)}</b></li>`).join('')||'<li class="muted">Chưa chia tiền vào quỹ nào.</li>';
-  const gap=!live?'':(u.diff>0?`<p class="note tone-warn">Còn <b>${vnd(u.diff)}</b> tiền thực tế chưa chia vào quỹ nào. Có thể là tiền chưa phân bổ hoặc chia thiếu.</p>`:(u.diff<0?`<p class="note tone-bad">Đã chia vào quỹ nhiều hơn tiền thực tế <b>${vnd(-u.diff)}</b>. Kiểm tra lại số dư nguồn hoặc phần chia.</p>`:''));
-  const stale=u.status==='none'?`<p class="note tone-warn"><b>Chưa đối soát.</b> ${esc(u.reason)}</p>`:'';
-  const none=un?`<p class="note">Nguồn này chưa được kê khai nên chưa tính vào đối soát. Bấm kê khai để nhập số dư và chia theo quỹ.</p>`:'';
-  const tag=inactive?' <span class="tag">ngừng dùng</span>':un?' <span class="tag">chưa kê khai</span>':(u.auto&&live?' <span class="tag">tự cộng từ quỹ</span>':(u.decl&&u.decl.checked&&u.decl.date===TODAY?' <span class="tag">đã kiểm tra</span>':''));
-  return `<details class="rc-f" data-rc="s:${esc(u.s.id)}"${RCOPEN['s:'+u.s.id]?' open':''}><summary>${rcCols(esc(u.s.name)+tag+rcBars(u.alloc,live?u.actual:null,u.status)+actNote(u),un?'—':vnd(u.alloc),live?vnd(u.actual):'—',[live?sgn(u.diff):'—',live?rcTone(u.status):''],rcPillS(u.status),SRC_L)}</summary>
-  <div class="rc-b">${none}<h4 class="rec-h">Số dư này thuộc quỹ nào</h4><ul class="list">${fl}</ul>${live&&u.auto&&u.parts.length?`<p class="note">Số thực tế đang lấy bằng tổng phần chia vì chưa nhập số dư thật. Nhập số dư thật của nguồn để so với tiền đang có.</p>`:''}${gap}${stale}${u.decl&&u.decl.note&&u.decl.date===TODAY?`<p class="note">Ghi chú: ${esc(u.decl.note)}</p>`:''}
-  ${mgr(`<div class="row" style="margin-top:8px"><button class="btn btn-sm btn-primary" data-act="rc-src" data-id="${esc(u.s.id)}">${un?'Kê khai số dư và chia theo quỹ':(u.status==='none'?'Kê khai lại':'Sửa kê khai')}</button><button class="btn btn-sm" data-act="rc-src-rename" data-id="${esc(u.s.id)}">Đổi tên</button><button class="btn btn-sm" data-act="rc-src-toggle" data-id="${esc(u.s.id)}">${inactive?'Dùng lại':'Ngừng sử dụng'}</button></div>`)}</div></details>`;
+  const id='s:'+u.s.id,un=u.status==='untracked',inactive=!u.s.active,bad=u.status==='short'||u.status==='over';
+  const edit=(lbl,pri)=>mgr(`<button class="btn btn-sm ${pri?'btn-primary':''}" data-act="rc-src" data-id="${esc(u.s.id)}">${lbl}</button>`);
+  if(!un&&!inactive&&srcTodo(u))return rcTodoCard({id,cls:bad?CLS[u.status]:'',name:esc(u.s.name),status:rcPillS(u.status),
+    nums:bad?`Theo sổ ${vnd(u.book)} · Thực tế ${vnd(u.actual)} · ${rcGap(u.diff)}`:(u.alloc?`Đang giữ ${vnd(u.alloc)} của các quỹ`:''),
+    why:esc(u.reason),btn:edit(bad?'Kê khai lại':'Kê khai hôm nay',true)+(bad?`<button class="btn btn-sm" data-act="nav" data-view="nhat-ky">Dò ở Nhật ký</button>`:''),more:rcSrcParts(u,X)});
+  const tools=mgr(`<div class="row" style="margin-top:6px">${inactive?'':edit(un?'Kê khai số dư và chia theo quỹ':'Sửa kê khai',un)}<button class="btn btn-sm" data-act="rc-src-rename" data-id="${esc(u.s.id)}">Đổi tên</button><button class="btn btn-sm" data-act="rc-src-toggle" data-id="${esc(u.s.id)}">${inactive?'Dùng lại':'Ngừng sử dụng'}</button></div>`);
+  return rcDoneRow({id,name:(un||inactive?'':'✓ ')+esc(u.s.name)+(inactive?' <span class="tag">ngừng dùng</span>':''),amt:un||inactive?'—':vnd(u.actual),status:inactive?'':rcPillS(u.status),
+    more:(un?'<p class="note">Chưa kê khai nên chưa tính vào đối soát.</p>':rcSrcParts(u,X))+tools});
 }
 const SRC_L=['Đã chia vào quỹ','Thực tế','Chênh lệch'];
 /* ---------- biểu ngữ ---------- */
@@ -1775,11 +1807,11 @@ function rcCmpCol(title,live,n,bk,ac,unitTxt,empty,labs){
 }
 function rcSrcCompare(X,last){
   const tr=X.tracked,fm=X.funds.filter(rcOk).length;
-  const col=(t,us)=>{const lv=us.filter(sLive);return rcCmpCol(t,lv.length,us.length,sum(lv.map(u=>u.alloc)),sum(lv.map(u=>u.actual)),us.length?'Đã kê khai '+lv.length+'/'+us.length+' nguồn':'Chưa theo dõi nguồn nào','Chưa có nguồn',['Chia quá','Chưa chia','Đã chia vào quỹ'+(lv.length&&lv.length<us.length?' (nguồn đã kê khai)':''),'Số dư thực tế']);};
+  const col=(t,us)=>{const lv=us.filter(sLive);return rcCmpCol(t,lv.length,us.length,sum(lv.map(u=>u.book)),sum(lv.map(u=>u.actual)),us.length?'Đã kê khai '+lv.length+'/'+us.length+' nguồn':'Chưa theo dõi nguồn nào','Chưa có nguồn',['Thiếu','Thừa','Theo sổ'+(lv.length&&lv.length<us.length?' (nguồn đã kê khai)':''),'Thực tế']);};
   const cash=tr.filter(u=>isCashSrc(u.s)),oth=tr.filter(u=>isOtherSrc(u.s)),bank=tr.filter(u=>!isCashSrc(u.s)&&!isOtherSrc(u.s));
   const unAl=sum(A('incomes').map(unalloc));
   return `<section class="card"><div class="ch"><h2>So sánh sổ và thực tế</h2><span class="muted small">Gần nhất: ${last?esc(last.at)+' · '+esc(last.by||''):'chưa lưu lần nào'}</span></div><div class="rc-cmp">${col('Tiền mặt',cash)}${col('Tài khoản ngân hàng',bank)}${oth.length?col('Khác',oth):''}${col('Tổng',tr)}</div>
-  <p class="note" style="margin-top:8px">Quỹ khớp với sổ: <b>${fm}/${X.funds.length}</b>. Tiền mặt gồm các nguồn có tên "tiền mặt". Tài khoản ngân hàng gồm mọi khoản trong các ngân hàng (cả Cost lẫn Saving). Nguồn có chữ "nợ" (ví dụ Thế Anh nợ Nhi) hoặc "Nguồn khác" xếp vào mục Khác. Chỉ tính nguồn đã kê khai. Chênh lệch = thực tế trừ đã chia vào quỹ.</p>
+  <p class="note" style="margin-top:8px">Quỹ khớp với sổ: <b>${fm}/${X.funds.length}</b>. Tiền mặt gồm các nguồn có tên "tiền mặt". Tài khoản ngân hàng gồm mọi khoản trong các ngân hàng (cả Cost lẫn Saving). Nguồn có chữ "nợ" (ví dụ Thế Anh nợ Nhi) hoặc "Nguồn khác" xếp vào mục Khác. Chỉ tính nguồn đã kê khai. Chênh lệch = thực tế trừ theo sổ: âm là thiếu, dương là thừa.</p>
   ${unAl>0?`<p class="note">Thu nhập đã nhận nhưng chưa phân bổ: <b>${vnd(unAl)}</b>. Tiền thật nhưng chưa thuộc quỹ nào, nên có thể làm thực tế cao hơn phần đã chia.</p>`:''}</section>`;
 }
 function rcFundCompare(X,last){
@@ -1788,23 +1820,6 @@ function rcFundCompare(X,last){
   return `<section class="card"><div class="ch"><h2>So sánh sổ và thực tế</h2><span class="muted small">Gần nhất: ${last?esc(last.at)+' · '+esc(last.by||''):'chưa lưu lần nào'}</span></div><div class="rc-cmp">${col('Cost',cf)}${col('Saving',sf)}${col('Tổng',X.funds)}</div>
   <p class="note" style="margin-top:8px">Quỹ khớp với sổ: <b>${X.funds.filter(rcOk).length}/${X.funds.length}</b> (quỹ "Không biến động" tính là ổn). Số dư theo sổ là số ứng dụng tính từ giao dịch. Thực tế là tổng phần của quỹ ở mọi nguồn. Chênh lệch = thực tế trừ theo sổ: âm là thiếu, dương là thừa.</p>
   ${unAl>0?`<p class="note">Thu nhập đã nhận nhưng chưa phân bổ: <b>${vnd(unAl)}</b>. Tiền thật nhưng chưa thuộc quỹ nào, nên có thể làm thực tế cao hơn sổ.</p>`:''}</section>`;
-}
-/* ---------- Cần xem ngay ---------- */
-function rcIssuesHtml(X){
-  const oS=id=>`data-act="rc-goto" data-v="src" data-id="${esc(id)}"`,oF=k=>`data-act="rc-goto" data-v="fund" data-id="${esc(k)}"`,parts=[];
-  if(!X.tracked.length)parts.push(`<p class="note"><b>Chưa kê khai nguồn tiền nào.</b> Mở từng nguồn (tài khoản tiết kiệm, tiền mặt, quỹ sinh hoạt...), nhập số dư thực tế và chia theo quỹ.</p>`);
-  const bad=X.tracked.filter(u=>u.status==='unsplit'||u.status==='oversplit').sort((a,b)=>Math.abs(b.diff)-Math.abs(a.diff));
-  if(bad.length)parts.push(`<div class="rc-issues">${bad.map(u=>`<button class="rc-iss ${CLS[u.status]}" ${oS(u.s.id)}><span class="rc-n">${esc(u.s.name)}</span><span class="rc-v">Đã chia ${vnd(u.alloc)} · Thực tế ${vnd(u.actual)}</span><b class="${rcTone(u.status)}">${u.status==='oversplit'?'Chia quá '+vnd(-u.diff):'Chưa chia '+vnd(u.diff)}</b></button>`).join('')}</div>`);
-  const fb=X.funds.filter(f=>f.status==='short'||f.status==='over').sort((a,b)=>Math.abs(b.actual-b.book)-Math.abs(a.actual-a.book));
-  if(fb.length)parts.push(`<div class="rc-issues" style="margin-top:8px">${fb.map(f=>`<button class="rc-iss ${CLS[f.status]}" ${oF(f.k)}><span class="rc-n">${esc(f.f.name)}</span><span class="rc-v">Sổ ${vnd(f.book)} · Thực tế ${vnd(f.actual)}</span><b class="${rcTone(f.status)}">${f.status==='short'?'Thiếu '+vnd(f.book-f.actual):'Thừa '+vnd(f.actual-f.book)}</b><span class="small muted">${f.cells.map(c=>esc(c.s.name)).join(', ')}</span></button>`).join('')}</div>`);
-  const un=X.tracked.filter(u=>u.status==='none');
-  if(un.length)parts.push(`<div class="small" style="margin-top:10px"><b>Nguồn chưa kê khai lại hôm nay (${un.length}):</b> ${un.map(u=>`<button class="chip" ${oS(u.s.id)}>${esc(u.s.name)}</button>`).join(' ')}</div>`);
-  const nf=X.funds.filter(f=>f.status==='none');
-  if(nf.length)parts.push(`<div class="small" style="margin-top:10px"><b>Quỹ chưa đối soát (${nf.length}):</b> ${nf.map(f=>`<button class="chip" ${oF(f.k)}>${esc(f.f.name)}</button>`).join(' ')}</div>`);
-  const ut=X.srcs.filter(u=>u.status==='untracked');
-  if(ut.length&&X.tracked.length)parts.push(`<div class="small" style="margin-top:10px"><b>Nguồn chưa theo dõi:</b> ${ut.map(u=>`<button class="chip" ${oS(u.s.id)}>${esc(u.s.name)}</button>`).join(' ')}<span class="muted"> Nếu nguồn này có giữ tiền của quỹ, hãy kê khai để quỹ không bị thiếu. Nếu không dùng thì ngừng sử dụng.</span></div>`);
-  if(!parts.length)return `<section class="card rc-ok"><b>Không có vấn đề.</b> Mọi nguồn đã kê khai, mọi quỹ khớp với sổ.</section>`;
-  return `<section class="card"><div class="ch"><h2>Cần xem ngay</h2></div>${parts.join('')}${fb.length||bad.length?'<p class="note" style="margin-top:8px">Lệch mà nghi có khoản chưa ghi? Tìm theo nội dung hoặc số tiền ở <button class="btn btn-sm" data-act="nav" data-view="nhat-ky">Nhật ký thu - chi</button></p>':''}</section>`;
 }
 /* ---------- Lịch sử đối soát ---------- */
 const H_KEYS={'Chưa xác định nguyên nhân':1,'Đang kiểm tra':1,'Đã xử lý':1};
@@ -1852,13 +1867,12 @@ function vRecon(){
   let main;
   if(bySrc){
     const units=X.srcs.concat(rcSources().filter(s=>!s.active).map(s=>rcSrcState(s,X.FS,new Set(rcTracked().map(t=>t.id)))));
-    const P=rcPick(units,u=>Math.max(Math.abs(u.alloc),Math.abs(u.actual||0)),u=>u.hasCost?0:1,u=>u.s.active&&(u.status!=='ok'||u.parts.some(p=>X.FS[p.f.key].needSav)));
-    main=rcSrcCompare(X,last)+rcIssuesHtml(X)+rcListBlock('Nhập số dư theo nguồn tiền','Nguồn tiền',P,u=>rcSrcItem(u,X),'Mỗi nguồn là nơi tiền đang được cất (tài khoản tiết kiệm, tiền mặt, quỹ sinh hoạt...). Nhập số dư thật của cả nguồn và phần của từng quỹ. Quỹ nào đã kê khai bên Theo quỹ thì nguồn tự có số.',mgr(`<span class="row"><button class="btn btn-sm" data-act="rc-src-add">Thêm nguồn</button></span>`),SRC_L);
+    const act=units.filter(u=>u.s.active&&u.status!=='untracked');
+    main=rcSrcCompare(X,last)+rcBoard('Đối soát theo nguồn tiền',mgr(`<button class="btn btn-sm" data-act="rc-src-add">Thêm nguồn</button>`),act.filter(srcTodo),act.filter(u=>!srcTodo(u)),units.filter(u=>u.status==='untracked'||!u.s.active),u=>rcSrcItem(u,X),u=>rcSrcItem(u,X),'Mọi nguồn đã khớp sổ hôm nay.');
   }else{
-    const filters=`<section class="card flat"><div class="filters"><label>Loại<select data-rcf="kind">${opts([['','Cost và Saving'],['cost','Cost'],['saving','Saving']],RCF.kind)}</select></label><label>Nguồn lưu trữ đã kê khai<select data-rcf="src">${opts([['','Tất cả nguồn']].concat(X.tracked.map(u=>[u.s.id,u.s.name])),RCF.src)}</select></label></div></section>`;
+    const filters=`<section class="card flat small"><div class="filters"><label>Loại<select data-rcf="kind">${opts([['','Cost và Saving'],['cost','Cost'],['saving','Saving']],RCF.kind)}</select></label><label>Nguồn lưu trữ đã kê khai<select data-rcf="src">${opts([['','Tất cả nguồn']].concat(X.tracked.map(u=>[u.s.id,u.s.name])),RCF.src)}</select></label></div></section>`;
     const units=X.funds.filter(x=>(!RCF.kind||x.f.kind===RCF.kind)&&(!RCF.src||x.cells.some(c=>c.s.id===RCF.src)));
-    const P=rcPick(units,x=>Math.max(Math.abs(x.book),Math.abs(x.actual||0)),x=>x.f.kind==='cost'?0:1,x=>x.status!=='idle');
-    main=rcFundCompare(X,last)+rcIssuesHtml(X)+filters+rcListBlock('Đối soát theo quỹ','Quỹ',P,rcFundItem,'Thực tế mỗi quỹ = tổng phần của quỹ đó ở mọi nguồn tiền, đồng bộ với bên Theo nguồn tiền (nhập bên nào cũng được, bên kia tự cập nhật). Số dư Cost theo sổ là tiền đã phân bổ, trừ đã chi và đã chuyển sang Saving, chỉ trong kỳ này. Số dư Saving theo sổ chỉ gồm khoản đã xác nhận chuyển vào quỹ. Tiết kiệm riêng tách riêng từng người ở bên quỹ; bên nguồn tiền tự cộng lại.',mgr(`<span class="row"><button class="btn btn-sm" data-act="rc-src-add">Thêm nguồn</button></span>`),['Theo sổ','Thực tế kê khai','Chênh lệch']);
+    main=rcFundCompare(X,last)+filters+rcBoard('Đối soát theo quỹ','',units.filter(fundTodo),units.filter(x=>!fundTodo(x)),null,rcFundItem,rcFundItem,'Mọi quỹ đã khớp sổ hôm nay.');
   }
   return head('Đối soát dòng tiền',`${mLabel(UI.month)} · ${pRange(UI.month)}. Kiểm tra số dư theo sổ có khớp với tiền thực tế bạn đang giữ không. Trang này chỉ so sánh, không tạo thu nhập hay chi phí.`,mgr(`<button class="btn btn-primary" data-act="rc-save">Lưu kết quả đối soát</button>`))+
   modeBar+rcBannerHtml(X,sv,bySrc)+main+rcHistory()+rcHow;
@@ -1889,7 +1903,7 @@ const rcFfRead=()=>$$('#rc-lines [data-rcline]').map(r=>({src:$('[data-rc-src]',
 function rcFfLive(){
   const form=$('#rc-ff');if(!form)return;const book=rcBook(form.dataset.key),rows=rcFfRead(),has=rows.some(r=>r.src||r.newName||r.amount);
   const tot=sum(rows.map(r=>r.amount)),d=tot-book;
-  $('#rc-live').innerHTML=has?`Tổng kê khai <b>${vnd(tot)}</b> · Theo sổ <b>${vnd(book)}</b> · Chênh lệch <b class="${d===0?'tone-good':d<0?'tone-bad':'tone-warn'}">${sgn(d)}</b>`:'Chưa nhập dòng nào. Lưu như vậy thì quỹ được tính là 0 ở mọi nguồn.';
+  $('#rc-live').innerHTML=has?`<div class="rc-verdict ${d===0?'match':d<0?'short':'over'}">So với sổ: ${rcGap(d)}</div><div class="small muted">Tổng kê khai ${vnd(tot)} · Theo sổ ${vnd(book)}</div>`:'Chưa nhập dòng nào. Lưu như vậy thì quỹ được tính là 0 ở mọi nguồn.';
 }
 function rcFfSave(){
   const form=$('#rc-ff'),k=form.dataset.key,err=$('#rc-err');
@@ -1901,7 +1915,7 @@ function rcFfSave(){
   ids.forEach(sid=>{const r=rows.find(x=>x.src===sid);R.cells[ck(k,sid)]={amount:r?r.amount:0,date:TODAY,bookAt:book,at,by};});
   const tot=sum(rows.map(r=>r.amount));
   logAdd('Kê khai đối soát quỹ '+rcFund(k).name+' · '+vnd(tot)+' tại '+rows.filter(r=>r.amount).length+' nguồn · theo sổ '+vnd(book)+(tot===book?' (khớp)':' (chênh '+sgn(tot-book)+')'));
-  closeModal();done('Đã lưu tạm kê khai '+rcFund(k).name+'. Chưa tạo bản ghi đối soát.');
+  closeModal();done(rcResultMsg([k],'Đã lưu '+rcFund(k).name));
 }
 /* ---------- Kê khai từ phía nguồn ---------- */
 function rcSrcForm(sid){
@@ -1909,7 +1923,7 @@ function rcSrcForm(sid){
   const s=rcSources().find(x=>x.id===sid);if(!s)return;
   const C=rcCells(),D=rcDecl()[sid],tr=rcTracked().filter(x=>x.id!==sid);
   const info=RC_FUNDS.map(f=>{const book=rcBook(f.key),other=sum(tr.map(t=>(C[ck(f.key,t.id)]||{}).amount||0)),cur=(C[ck(f.key,sid)]||{}).amount||0;return {f,book,other,cur,fill:book-other};});
-  const row=i=>{const ix=rcIdx(i.f.key);return `<div class="fld"><label class="fl" for="rcv-${ix}">${esc(i.f.name)}</label><div class="rc-prow"><input id="rcv-${ix}" data-rcv="${esc(i.f.key)}" type="text" inputmode="numeric" autocomplete="off" placeholder="0" value="${i.cur?fmtNum(i.cur):''}">${i.fill>0?`<button type="button" class="btn btn-sm" data-act="rc-fill" data-k="${esc(i.f.key)}" data-v="${i.fill}">Điền ${vnd(i.fill)}</button>`:''}</div><div class="fh">Theo sổ ${vnd(i.book)}${i.other?' · đã chia ở nguồn khác '+vnd(i.other):''}</div></div>`;};
+  const row=i=>{const ix=rcIdx(i.f.key);return `<div class="fld"><label class="fl" for="rcv-${ix}">${esc(i.f.name)}</label><div class="rc-prow"><input id="rcv-${ix}" data-rcv="${esc(i.f.key)}" data-book="${i.book}" data-other="${i.other}" type="text" inputmode="numeric" autocomplete="off" placeholder="0" value="${i.cur?fmtNum(i.cur):''}">${i.fill>0?`<button type="button" class="btn btn-sm" data-act="rc-fill" data-k="${esc(i.f.key)}" data-v="${i.fill}">Điền ${vnd(i.fill)}</button>`:''}</div><div class="fh">Theo sổ ${vnd(i.book)}${i.other?' · đã chia ở nguồn khác '+vnd(i.other):''} <span data-g></span></div></div>`;};
   const ord=info.slice().sort((a,b)=>(a.f.kind==='saving'?0:1)-(b.f.kind==='saving'?0:1));
   const top=ord.filter(i=>i.book!==0||i.cur||i.other),rest=ord.filter(i=>!(i.book!==0||i.cur||i.other));
   const act=D&&D.date===TODAY&&D.actual!=null?D.actual:null;
@@ -1927,8 +1941,20 @@ function rcSrcForm(sid){
 }
 function rcSfLive(){
   const form=$('#rc-sf');if(!form)return;
-  const p=sum($$('[data-rcv]',form).map(el=>pm(el.value))),raw=$('#f-rcact').value.trim(),a=pm(raw);
-  $('#rc-live').innerHTML=(raw===''&&!p)?'Để trống: lưu sẽ bỏ kê khai nguồn này.':`Đã chia vào quỹ <b>${vnd(p)}</b>${raw===''?' · chưa nhập số dư thật (lấy theo tổng phần chia)':` · Số dư thực tế <b>${vnd(a)}</b> · ${a===p?'<b class="tone-good">Khớp</b>':(a>p?'Chưa chia <b class="tone-warn">'+vnd(a-p)+'</b>':'Chia quá <b class="tone-bad">'+vnd(p-a)+'</b>')}`}`;
+  const gaps=[];let p=0;
+  $$('[data-rcv]',form).forEach(el=>{const v=pm(el.value),book=+el.dataset.book,other=+el.dataset.other,g=$('[data-g]',el.closest('.fld'));p+=v;
+    if(!v&&!el.value.trim()){g.innerHTML='';return;}
+    const d=v+other-book;g.innerHTML='→ '+rcGap(d);if(d)gaps.push({name:$('label',el.closest('.fld')).textContent,d});});
+  const raw=$('#f-rcact').value.trim(),a=pm(raw),sd=raw===''?0:a-p,gd=sum(gaps.map(g=>g.d))+sd;
+  if(raw===''&&!p){$('#rc-live').innerHTML='Để trống: lưu sẽ bỏ kê khai nguồn này.';return;}
+  $('#rc-live').innerHTML=`<div class="rc-verdict ${gd===0?'match':gd<0?'short':'over'}">So với sổ: ${rcGap(gd)}</div>`+
+    (gaps.length?`<div class="small">${gaps.map(g=>esc(g.name)+' '+(g.d<0?'thiếu ':'thừa ')+vnd(Math.abs(g.d))).join(' · ')}</div>`:'')+
+    `<div class="small muted">Đã chia vào quỹ ${vnd(p)}${raw===''?' · chưa nhập số dư thật (lấy theo phần chia)':' · Số dư thật '+vnd(a)+(sd?(sd>0?' · còn '+vnd(sd)+' chưa chia vào quỹ nào':' · chia quá '+vnd(-sd)):'')}</div>`;
+}
+/* kết quả sau khi lưu: báo luôn thiếu/thừa */
+function rcResultMsg(keys,prefix){
+  const bad=keys.map(k=>rcFundState(k)).filter(x=>x.status==='short'||x.status==='over');
+  return prefix+(bad.length?' · '+bad.map(x=>x.f.name+(x.status==='short'?' thiếu ':' thừa ')+vnd(Math.abs(x.actual-x.book))).join(', ')+' so với sổ':' · khớp sổ');
 }
 function rcSfSave(){
   const form=$('#rc-sf'),sid=form.dataset.id,R=RCW();
@@ -1943,7 +1969,7 @@ function rcSfSave(){
   RC_FUNDS.forEach(f=>{R.cells[ck(f.key,sid)]={amount:vals[f.key]||0,date:TODAY,bookAt:rcBook(f.key),at,by};});
   R.srcDecl[sid]={actual,date:TODAY,note,checked,at,by};
   logAdd('Kê khai đối soát nguồn '+s.name+(actual!=null?' · '+vnd(actual):'')+' · chia vào '+Object.values(vals).filter(Boolean).length+' quỹ ('+vnd(tot)+')');
-  closeModal();done('Đã lưu tạm kê khai '+s.name+'. Chưa tạo bản ghi đối soát.');
+  closeModal();done(rcResultMsg(RC_FUNDS.filter(f=>vals[f.key]).map(f=>f.key),'Đã lưu '+s.name)+(actual!=null&&actual!==tot?' · số dư thật '+(actual>tot?'nhiều':'ít')+' hơn phần chia '+vnd(Math.abs(actual-tot)):''));
 }
 /* ---------- Lưu kết quả ---------- */
 function rcSaveRecord(){
@@ -1958,7 +1984,7 @@ function rcSaveRecord(){
     const H=()=>({status:RC_HANDLE[0],note:'',history:[]});
     const items=X.funds.map(x=>{const it={fund:x.k,name:x.f.name,kind:x.f.kind,book:x.book,actual:fAct(x),diff:fDiff(x),status:x.status,
       lines:x.cells.length?x.cells.map(c=>({src:c.s.id,name:c.s.name,amount:c.c.amount})):(x.idle?x.idle.it.lines:[]),note:x.reason||''};if(x.status==='short'||x.status==='over')it.handle=H();return it;});
-    const sources=X.tracked.map(x=>{const o={src:x.s.id,name:x.s.name,alloc:x.alloc,actual:x.actual,diff:x.diff,status:x.status,auto:x.auto,split:x.parts.map(p=>({fund:p.f.key,name:p.f.name,amount:p.amt})),note:(x.decl&&x.decl.date===TODAY&&x.decl.note)||''};if(x.status==='unsplit'||x.status==='oversplit')o.handle=H();return o;});
+    const sources=X.tracked.map(x=>{const o={src:x.s.id,name:x.s.name,alloc:x.alloc,actual:x.actual,diff:x.diff,status:x.status,auto:x.auto,split:x.parts.map(p=>({fund:p.f.key,name:p.f.name,amount:p.amt})),note:(x.decl&&x.decl.date===TODAY&&x.decl.note)||''};if(x.status!=='ok'&&x.status!=='none')o.handle=H();return o;});
     const totals={book:sum(items.map(i=>i.book)),actual:sum(sLv.map(s=>s.actual)),diff:sd};
     const rec={v:2,code:hd+String(n).padStart(3,'0'),date:TODAY,period:curP(),at:nowStr(),by:ME?ME.person:'',items,sources,totals,note:($('#rc-rnote').value||'').trim(),modeOk:{all:X.allOk},handle:{status:X.allOk?'Khớp':RC_HANDLE[0],note:'',history:[]}};
     R.records.push(rec);logAdd('Lưu đối soát '+rec.code+' · chênh lệch theo nguồn '+sgn(sd)+(X.allOk?' · đạt':nUn?' · '+nUn+' quỹ chưa đối soát':' · còn mục lệch'));done('Đã lưu bản ghi đối soát '+rec.code);return null;});
@@ -1981,8 +2007,8 @@ function rcSrcEdit(kind,id){
 }
 function rcGoto(v,id){
   RCF.view=v;if(v==='fund'){RCF.kind='';RCF.src='';}const key=(v==='fund'?'f:':'s:')+id;RCOPEN[key]=1;render();
-  const el=$$('details.rc-f').find(d=>d.dataset.rc===key);
-  if(el){const m=el.closest('details.rc-more');if(m)m.open=true;el.open=true;el.scrollIntoView({block:'center'});}
+  const el=$$('[data-rc]').find(d=>d.dataset.rc===key);
+  if(el){const m=el.closest('details.rc-more');if(m)m.open=true;if(el.tagName==='DETAILS')el.open=true;el.scrollIntoView({block:'center'});}
 }
 Object.assign(ACT,{
   'rc-view':b=>{RCF.view=b.dataset.v==='fund'?'fund':'src';render();},
@@ -2006,7 +2032,7 @@ Object.assign(ACT,{
 });
 document.addEventListener('input',e=>{if(!e.target.closest)return;if(e.target.closest('#rc-ff'))rcFfLive();if(e.target.closest('#rc-sf'))rcSfLive();});
 document.addEventListener('change',e=>{if(e.target.closest&&e.target.closest('#rc-ff')){rcFfLive();return;}const k=e.target.dataset&&e.target.dataset.rcf;if(k){RCF[k]=e.target.value;render();}});
-document.addEventListener('toggle',e=>{const d=e.target;if(d.matches&&d.matches('details.rc-f')&&d.dataset.rc){if(d.open)RCOPEN[d.dataset.rc]=1;else delete RCOPEN[d.dataset.rc];}},true);
+document.addEventListener('toggle',e=>{const d=e.target;if(d.matches&&d.matches('details.rc-f,details.rc-done')&&d.dataset.rc){if(d.open)RCOPEN[d.dataset.rc]=1;else delete RCOPEN[d.dataset.rc];}},true);
 
 /* ---------- Nhật ký từng hạng mục: xem theo tuần, tháng, quý ---------- */
 let LG=null;
