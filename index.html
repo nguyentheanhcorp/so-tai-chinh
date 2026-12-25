@@ -314,6 +314,9 @@ details.card>summary{cursor:pointer}
 .rc-done>summary::-webkit-details-marker{display:none}.rc-dv{font-variant-numeric:tabular-nums;color:var(--muted)}
 .rc-verdict{font-size:17px;font-weight:700;padding:6px 10px;border-radius:8px;margin-bottom:4px;background:var(--surface2)}
 .rc-verdict.match{background:color-mix(in srgb,var(--good) 12%,var(--surface))}.rc-verdict.short{background:color-mix(in srgb,var(--bad) 12%,var(--surface))}.rc-verdict.over{background:color-mix(in srgb,var(--warn) 12%,var(--surface))}
+
+@keyframes flashc{0%,100%{box-shadow:0 0 0 0 transparent}30%,70%{box-shadow:0 0 0 4px color-mix(in srgb,var(--warn) 55%,transparent)}}
+.card.flash{animation:flashc 1.1s ease 2}
 </style>
 <div class="shell">
   <div class="proto" id="sync" role="status" data-tone="">Đang kết nối…</div>
@@ -380,7 +383,7 @@ let SEQ=0;
 const mk=o=>{o.n=++SEQ;return o;};
 const UI={view:'tong-quan',month:TODAY.slice(0,7),role:'follower',
   f:{inc:{period:'month',person:'',status:'',q:''},prop:{approval:'',pay:'',q:''},jr:{period:'month',person:'',type:'',cat:'',q:'',to:'',voided:false,sort:'new'}},tab:'xem',startDate:''};
-function emptyState(){SEQ=0;return {incomes:[],allocations:[],plan:{},splits:{},proposals:[],expenses:[],debts:[],debtPays:[],sTransfers:[],refunds:[],openings:{},fundOpening:{},periods:{},targets:{},settings:{followerLogExpense:false},log:[]};}
+function emptyState(){SEQ=0;return {incomes:[],allocations:[],plan:{},splits:{},proposals:[],expenses:[],debts:[],debtPays:[],sTransfers:[],sReq:[],refunds:[],openings:{},fundOpening:{},periods:{},targets:{},settings:{followerLogExpense:false},log:[]};}
 let S=emptyState();
 
 /* ---------- Công thức (mọi số liệu đều tính từ dữ liệu nguồn) ---------- */
@@ -431,6 +434,14 @@ const fundCat=k=>k.split(':')[0];
 const fundPerson=k=>k.indexOf(':')>0&&k.slice(0,5)!=='COST:'?k.split(':')[1]:null;
 const fundOwner=k=>fundPerson(k);
 const fundName=k=>k.slice(0,5)==='COST:'?'Dư '+cat(k.slice(5)).name+' (Cost)':cat(fundCat(k)).name+(fundPerson(k)?' của '+fundPerson(k):'');
+/* tiền ra khỏi quỹ Saving: sang quỹ khác, vào Cost của kỳ hiện tại (to='COST:<hạng mục>'), hoặc chi trực tiếp cho một mục đích (to='OUT') */
+const tToCost=t=>!!t.to&&t.to.slice(0,5)==='COST:',tToOut=t=>t.to==='OUT';
+const tDest=t=>tToCost(t)?'Cost · '+cat(t.to.slice(5)).name:(tToOut(t)?'Chi: '+(t.purpose||'mục đích khác'):fundName(t.to));
+const tKind=t=>tToCost(t)?'Rút vào Cost':(tToOut(t)?'Chi trực tiếp':(t.from.slice(0,5)==='COST:'?'Dư Cost sang Saving':'Chuyển quỹ'));
+/* Saving -> Cost: yêu cầu chờ xác nhận (sReq) và khoản đã nhận (sTransfers) */
+const reqOpen=()=>(S.sReq||[]).filter(r=>r.status==='pending');
+const savIn=(m,catId,p)=>sum(A('sTransfers').filter(t=>t.to==='COST:'+catId&&tP(t)===m&&(!p||(t.cperson||t.person)===p)).map(t=>t.amount));
+const savWait=(catId,p)=>sum(reqOpen().filter(r=>r.to==='COST:'+catId&&(!p||(r.cperson||r.person)===p)).map(r=>r.amount));
 const tIn=k=>sum(A('sTransfers').filter(t=>t.to===k).map(t=>t.amount));
 const tOut=k=>sum(A('sTransfers').filter(t=>t.from===k).map(t=>t.amount));
 const debts=()=>S.debts.filter(d=>!d.voided);
@@ -489,6 +500,7 @@ function costRow(m,c,cut){
   const exps=A('expenses').filter(e=>e.catId===c.id&&pOf(e.date)===m&&bef(e.date));
   const spent=sum(exps.map(e=>e.amount)),plan=catPlan(m,c.id);
   const mv=A('sTransfers').filter(t=>t.from==='COST:'+c.id&&tP(t)===m),moved=sum(mv.map(t=>t.amount));
+  const rv=A('sTransfers').filter(t=>t.to==='COST:'+c.id&&tP(t)===m&&bef(t.date)),recv=sum(rv.map(t=>t.amount));
   const als=A('allocations').filter(a=>{const i=byId('incomes',a.incomeId);return a.catId===c.id&&i&&i.received&&pOf(i.date)===m&&bef(i.date);});
   const allocated=sum(als.map(a=>a.amount));
   const per={};
@@ -498,10 +510,11 @@ function costRow(m,c,cut){
     const alloc=c.split==='equal'?allocated*w:sum(als.filter(a=>a.person===p).map(a=>a.amount));
     const sp=c.split==='equal'?spent*w:sum(exps.filter(e=>e.person===p).map(e=>e.amount));
     const mp=sum(mv.map(t=>shares(c.id,t.person,t.amount,m)[p]));
-    per[p]={budget,alloc,spent:sp,moved:mp,remaining:alloc-sp-mp,budgetLeft:budget-sp-mp};
+    const rp=sum(rv.map(t=>shares(c.id,t.cperson||t.person,t.amount,m)[p]));
+    per[p]={budget:budget+rp,alloc,recv:rp,spent:sp,moved:mp,remaining:alloc+rp-sp-mp,budgetLeft:budget+rp-sp-mp};
   });
-  /* còn lại = tiền thật đã phân bổ − đã chi − đã chuyển sang Saving; budgetLeft so với ngân sách thiết lập */
-  return {cat:c,plan,spent,moved,allocated,remaining:allocated-spent-moved,budgetLeft:plan-spent-moved,rate:plan>0?spent/plan:null,per,exps};
+  /* còn lại = tiền thật đã phân bổ + nhận từ Saving (đã xác nhận) − đã chi − đã chuyển sang Saving; budgetLeft so với ngân sách thiết lập */
+  return {cat:c,plan,spent,moved,recv,rv,allocated,remaining:allocated+recv-spent-moved,budgetLeft:plan+recv-spent-moved,rate:(plan+recv)>0?spent/(plan+recv):null,per,exps};
 }
 function savRow(m,c){
   const al=A('allocations').filter(a=>a.catId===c.id&&aP(a)===m);
@@ -511,14 +524,14 @@ function savRow(m,c){
   /* đối soát theo tháng: đầu tháng + xác nhận tích lũy − đã chi/trả = cuối tháng (tiền thuộc tháng của khoản thu) */
   const outs=(c.id==='S_WED'?A('expenses').filter(e=>e.catId==='S_WED').map(e=>({d:e.date,code:e.code,title:e.title,amount:e.amount,dx:e.proposalId||'',kind:'Chi'})):[])
     .concat(c.id==='S_NO'?A('debtPays').map(t=>({d:t.date,code:t.code,title:'Trả nợ cho '+byId('debts',t.debtId).lender,amount:t.amount,dx:'',kind:'Trả nợ'})):[]);
-  A('sTransfers').filter(t=>fundCat(t.from)===c.id).forEach(t=>outs.push({d:t.date,p:tP(t),code:t.code,title:'Chuyển sang '+fundName(t.to),amount:t.amount,dx:'',kind:'Chuyển quỹ'}));
+  A('sTransfers').filter(t=>fundCat(t.from)===c.id).forEach(t=>outs.push({d:t.date,p:tToOut(t)?null:tP(t),code:t.code,title:(tToCost(t)?'Rút vào ':(tToOut(t)?'':'Chuyển sang '))+tDest(t)+(t.note&&tToOut(t)?' · '+t.note:''),amount:t.amount,dx:'',kind:tKind(t)}));
   const ins=A('sTransfers').filter(t=>fundCat(t.to)===c.id).map(t=>({d:t.date,p:tP(t),code:t.code,title:'Nhận từ '+fundName(t.from),amount:t.amount}));
   const oP=o=>o.p||pOf(o.d);
   const outM=outs.filter(o=>oP(o)===m),spentM=sum(outM.map(o=>o.amount));
   const inM=ins.filter(o=>oP(o)===m),inMsum=sum(inM.map(o=>o.amount));
   const openM=sum(SAV_KEYS.filter(k=>fundCat(k)===c.id).map(k=>fundOpen(k,m))),closeM=openM+confirmed+inMsum-spentM;
   return {cat:c,plan,allocated,confirmed,pending:allocated-confirmed,balance:bal,target,progress:target>0?bal/target:null,contrib:savContrib(c.id),al,
-    spendable:c.id==='S_WED'||c.id==='S_NO'||outs.length>0,openM,spentM,outM,closeM,inM,inMsum};
+    spendable:true,openM,spentM,outM,closeM,inM,inMsum};
 }
 function metrics(m){
   const incs=A('incomes').filter(i=>i.received&&pOf(i.date)===m);
@@ -604,18 +617,20 @@ function planGap(m,o){
   const waiting=un>0||recv===0; /* còn tiền chưa phân bổ (hoặc chưa có thu nhập): thiếu là đang chờ phân bổ thêm */
   return PG_KEYS.map(k=>{const pl=plan[k]||0,a=al[k]||0,d=a-pl,c=cat(k.split(':')[0]);
     const status=d===0?'ok':pl===0?'noplan':d>0?'over':waiting?'wait':'short';
-    return {key:k,cat:c,name:pgName(k),plan:pl,alloc:a,diff:d,status,show:pl>0||a>0};});
+    const pp=c.split==='personal'?k.split(':')[1]:null;
+    return {key:k,cat:c,name:pgName(k),plan:pl,alloc:a,diff:d,status,show:pl>0||a>0,sav:c.kind==='cost'?savIn(m,c.id,pp):0,wait:c.kind==='cost'&&m===curP()?savWait(c.id,pp):0};});
 }
 const pgText=r=>r.status==='ok'?'khớp':r.status==='noplan'?'chưa có kế hoạch':(r.status==='over'?'dư ':r.status==='wait'?'còn thiếu ':'thiếu ')+vnd(Math.abs(r.diff))+(r.status==='wait'?', chờ phân bổ thêm':'');
 function planGapCard(m){
-  const g=planGap(m);if(!g.some(r=>r.show))return '';
-  const list=g.filter(r=>r.show&&r.status!=='ok'),bad=list.filter(r=>PG_BAD[r.status]);
-  if(!list.length)return `<section class="card rc-ok small" id="plan-gap"><b>Phân bổ khớp thiết lập tháng.</b> Mọi hạng mục đã phân bổ đúng kế hoạch.</section>`;
+  const g=planGap(m);if(!g.some(r=>r.show||r.sav||r.wait))return '';
+  const list=g.filter(r=>r.show&&r.status!=='ok'),bad=list.filter(r=>PG_BAD[r.status]),svl=g.filter(r=>r.sav>0||r.wait>0);
+  const svHtml=svl.length?`<div class="note" style="margin-top:8px"><b>Thêm từ Saving</b> (không phải thu nhập tháng, không tính vào "đã phân bổ"):</div><ul class="list">${svl.map(r=>`<li><span><b>${esc(r.name)}</b></span><span>${r.sav>0?'<b>+'+vnd(r.sav)+'</b> từ Saving':''}${r.wait>0?' <span class="muted">· chờ xác nhận '+vnd(r.wait)+'</span>':''}</span></li>`).join('')}</ul>`:'';
+  if(!list.length)return `<section class="card rc-ok small" id="plan-gap"><b>Phân bổ khớp thiết lập tháng.</b> Mọi hạng mục đã phân bổ đúng kế hoạch.${svHtml}</section>`;
   const line=r=>{const d=r.status==='over'?`<b class="tone-warn">dư ${vnd(r.diff)}</b> so với kế hoạch`:r.status==='noplan'?`<b class="tone-warn">đã phân bổ nhưng chưa có kế hoạch</b>`:r.status==='short'?`<b class="tone-bad">thiếu ${vnd(-r.diff)}</b> so với kế hoạch`:`<span class="muted">còn thiếu ${vnd(-r.diff)}, chờ phân bổ thêm</span>`;
     return `<li><span><b>${esc(r.name)}</b><div class="note">Kế hoạch ${vnd(r.plan)} · Đã phân bổ ${vnd(r.alloc)}</div></span><span>${d}</span></li>`;};
   return `<section class="card ${bad.length?'rc-warn':''}" id="plan-gap"><div class="ch"><h2>Kế hoạch và phân bổ${bad.length?' đang lệch':''}</h2>${mgr(`<button class="btn btn-sm" data-act="nav" data-view="thiet-lap">Mở Thiết lập tháng</button>`)}</div>
   <ul class="list">${list.map(line).join('')}</ul>
-  <p class="note">Kế hoạch đặt ở Thiết lập tháng, tiền thật phân bổ ở từng khoản thu. Muốn khớp thì sửa phân bổ ở khoản thu, hoặc vào Thiết lập tháng bấm "Dùng số đã phân bổ" để lấy số thực tế làm kế hoạch. Hệ thống không tự sửa số.</p></section>`;
+  <p class="note">Kế hoạch đặt ở Thiết lập tháng, tiền thật phân bổ ở từng khoản thu. Muốn khớp thì sửa phân bổ ở khoản thu, hoặc vào Thiết lập tháng bấm "Dùng số đã phân bổ" để lấy số thực tế làm kế hoạch. Hệ thống không tự sửa số.</p>${svHtml}</section>`;
 }
 function gapAlert(m){
   if(notStarted(m))return '';const bad=planGap(m).filter(r=>PG_BAD[r.status]);if(!bad.length)return '';
@@ -771,6 +786,57 @@ const ops={
     if(bad){S.sTransfers.pop();return 'Không đủ tiền: '+bad+' không đủ '+vnd(amt)+' để chuyển. Số dư hiện có '+vnd(savBal(fundCat(from),fundPerson(from)))+'.';}
     logAdd('Chuyển quỹ '+code+' · '+fundName(from)+' → '+fundName(to)+' · '+vnd(amt));return '';
   },
+  /* đường ra của quỹ Saving: (1) vào Cost của kỳ hiện tại qua yêu cầu chờ xác nhận; (2) chi trực tiếp cho một mục đích, trừ quỹ ngay */
+  withdraw(v){
+    const m=needMgr();if(m)return m;
+    const amt=pm(v.amount),pp=v.person||'';let from=v.from;
+    if(from==='S_NO'){if(!PEOPLE.includes(pp))return 'Hãy chọn rút phần đóng góp của Nhi hay Thế Anh.';from='S_NO:'+pp;}
+    if(!FUNDS.includes(from))return 'Hãy chọn quỹ Saving chuyển đi.';
+    if(amt<=0)return 'Số tiền phải lớn hơn 0.';
+    if(!v.date||v.date>TODAY)return 'Ngày không được sau hôm nay ('+dmy(TODAY)+').';
+    const person=fundOwner(from)||(PEOPLE.includes(pp)?pp:'');
+    if(!person)return 'Quỹ này của chung hai người: hãy chọn rút phần của Nhi hay Thế Anh.';
+    const rec={from,person,amount:amt,date:v.date,note:(v.note||'').trim()};
+    if(v.dest==='cost'){
+      const c=cat(v.catId);if(!c||c.kind!=='cost')return 'Hãy chọn hạng mục Cost nhận tiền.';
+      if(pOf(v.date)!==curP())return 'Chỉ đưa tiền vào Cost của kỳ hiện tại ('+mLabel(curP())+'). Ngày phải nằm trong kỳ này.';
+      if(c.split==='personal'&&!PEOPLE.includes(v.cperson))return 'Hạng mục này tính theo từng người, hãy chọn phần của Nhi hay Thế Anh.';
+      rec.to='COST:'+c.id;rec.month=curP();if(c.split==='personal')rec.cperson=v.cperson;
+      const bal0=savBal(fundCat(from),fundPerson(from))-sum(reqOpen().filter(r=>r.from===from).map(r=>r.amount));
+      if(bal0<amt)return 'Không đủ tiền: '+fundName(from)+' còn '+vnd(Math.max(0,bal0))+' (đã trừ các yêu cầu đang chờ).';
+      S.sReq=S.sReq||[];const rc=codeMonth('YC',v.date,'sReq');
+      S.sReq.push(mk(Object.assign({id:rc,code:rc,status:'pending'},rec)));
+      logAdd('Yêu cầu chuyển '+rc+' · '+fundName(from)+' → '+tDest(rec)+' · '+vnd(amt)+' · chờ xác nhận ở Ngân sách tháng');
+      UI.month=curP();UI.flash='cc-'+c.id;return '';
+    }else if(v.dest==='out'){
+      const pu=(v.purpose||'').trim();if(!pu)return 'Hãy ghi mục đích chi (ví dụ: Đám cưới, Xây nhà, Gia đình, Công việc...).';
+      const bal0=savBal(fundCat(from),fundPerson(from))-sum(reqOpen().filter(r=>r.from===from).map(r=>r.amount));
+      if(bal0<amt)return 'Không đủ tiền: '+fundName(from)+' còn '+vnd(Math.max(0,bal0))+(reqOpen().some(r=>r.from===from)?' (đã trừ các yêu cầu đang chờ)':'')+'.';
+      rec.to='OUT';rec.purpose=pu;
+    }else return 'Hãy chọn tiền đi đâu.';
+    const code=codeMonth('CQ',v.date,'sTransfers');
+    S.sTransfers.push(mk(Object.assign({id:code,code},rec)));
+    const bad=negFund();
+    if(bad){S.sTransfers.pop();return 'Không đủ tiền: '+bad+' không đủ '+vnd(amt)+'. Số dư hiện có '+vnd(savBal(fundCat(from),fundPerson(from)))+'.';}
+    logAdd('Chi trực tiếp từ quỹ '+code+' · '+fundName(from)+' → '+tDest(rec)+' · '+vnd(amt));return '';
+  },
+  confirmReq(id){
+    const m=needMgr();if(m)return m;
+    const r=(S.sReq||[]).find(x=>x.id===id);if(!r||r.status!=='pending')return 'Yêu cầu này không còn chờ xác nhận.';
+    if(r.month!==curP())return 'Yêu cầu thuộc '+mLabel(r.month)+' đã qua. Hãy hủy và tạo lại ở kỳ hiện tại.';
+    const code=codeMonth('CQ',TODAY,'sTransfers');
+    const rec=Object.assign({},r);delete rec.status;delete rec.n;delete rec.doneCode;
+    S.sTransfers.push(mk(Object.assign(rec,{id:code,code,date:TODAY,month:curP(),reqCode:r.code})));
+    const bad=negFund();
+    if(bad){S.sTransfers.pop();return 'Không đủ tiền: '+bad+' không đủ '+vnd(r.amount)+'. Số dư hiện có '+vnd(savBal(fundCat(r.from),fundPerson(r.from)))+'.';}
+    r.status='done';r.doneCode=code;
+    logAdd('Xác nhận nhận tiền '+code+' ('+r.code+') · '+fundName(r.from)+' → '+tDest(rec)+' · '+vnd(r.amount));return '';
+  },
+  cancelReq(id){
+    const m=needMgr();if(m)return m;
+    const r=(S.sReq||[]).find(x=>x.id===id);if(!r||r.status!=='pending')return 'Yêu cầu này không còn chờ xác nhận.';
+    r.status='cancelled';logAdd('Hủy yêu cầu chuyển '+r.code+' · '+fundName(r.from)+' → '+tDest(r)+' · '+vnd(r.amount));return '';
+  },
   /* chuyển phần dư Cost của một tháng sang quỹ Saving */
   costToSaving(v){
     const m=needMgr();if(m)return m;
@@ -827,6 +893,7 @@ const ops={
     const bad=closeCheck(cur,date).filter(x=>!x.ok);
     if(bad.length)return 'Chưa đủ điều kiện đóng '+mLabel(cur)+': '+bad.map(x=>x.label.toLowerCase()).join('; ')+'.';
     S.periods=S.periods||{};S.periods[k]=date;
+    (S.sReq||[]).filter(r=>r.status==='pending'&&r.month!==k).forEach(r=>{r.status='cancelled';r.note=(r.note?r.note+' · ':'')+'hết hạn khi bắt đầu '+mLabel(k);});
     logAdd('Bắt đầu '+mLabel(k)+' từ ngày '+dmy(date)+' · đóng '+mLabel(cur));return '';
   },
   /* số dư đầu kỳ Saving: chỉ lưu phần chênh của kỳ này, không đổi lịch sử các kỳ trước */
@@ -846,6 +913,10 @@ const ops={
     if(kind==='loan'&&A('debtPays').some(t=>t.debtId===r.id))return 'Khoản nợ này đã có khoản trả. Hãy hủy các khoản trả trước, rồi mới hủy khoản nợ.';
     if(kind==='income'&&A('allocations').some(a=>a.incomeId===r.id&&a.confirmed))return 'Khoản thu có phân bổ Saving đã xác nhận tích lũy. Hãy bỏ xác nhận trước khi hủy.';
     r.voided=true;r.voidReason=reason.trim();r.voidAt=nowStr();
+    if(kind==='transfer'&&tToCost(r)){
+      const c=cat(r.to.slice(5)),row=costRow(tP(r),c),who=r.cperson||r.person,left=c.split==='personal'?row.per[who].remaining:row.remaining;
+      if(left<0){r.voided=false;delete r.voidReason;delete r.voidAt;return 'Không thể hủy: tiền này đã được chi, '+c.name+(c.split==='personal'?' ('+who+')':'')+' sẽ bị âm '+vnd(-left)+'.';}
+    }
     if(kind==='transfer'||kind==='refund'){
       let ex=null;if(kind==='refund'){ex=byId('expenses',r.expenseId);if(ex){ex.amount=ex.advanceGiven-advRefunded(ex);ex.advClosed=false;}}
       const bad=negFund();if(bad){r.voided=false;delete r.voidReason;delete r.voidAt;if(ex)ex.amount=ex.advanceGiven-advRefunded(ex);return 'Không thể hủy: '+bad+' sẽ bị âm.';}
@@ -951,7 +1022,8 @@ function vDash(){
   const nsLine=`<section class="card flat small"><b>${mLabel(m)}</b> chưa bắt đầu.${isMgr()?' Bắt đầu kỳ ở <button class="btn btn-sm" data-act="nav" data-view="thiet-lap">Thiết lập tháng</button>.':' Chờ Nhi bắt đầu kỳ ở Thiết lập tháng.'}</section>`;
   const cur=curP(),nx=nextMonth(cur),open=m===cur&&nx>=PERIOD_FROM&&!pStarted(nx);
   const pNote=`<section class="card flat small"><b>${mLabel(m)}</b> · ${pStarted(m)?'từ '+dmy(pStart(m))+(pEnd(m)?' đến '+dmy(pEnd(m)):' đến nay (đang diễn ra)'):''}${m<cur?' · đã kết thúc':''}.${open?` Khoản thu, chi từ ${dmy(nx+'-01')} nếu chưa bắt đầu ${mLabel(nx)} vẫn tính vào kỳ này. Kỳ mới được bắt đầu ở Thiết lập tháng.`:''}</section>`;
-  return head('Tổng quan',`${mLabel(m)} · ${pRange(m)}`)+importBox()+(ns?'':pNote+gapAlert(m))+
+  const rqA=isMgr()&&reqOpen().length?`<section class="card rc-warn small"><b>${reqOpen().length} yêu cầu chuyển từ Saving đang chờ xác nhận.</b> <button class="btn btn-sm" data-act="go-budget">Xem ở Ngân sách tháng</button></section>`:'';
+  return head('Tổng quan',`${mLabel(m)} · ${pRange(m)}`)+importBox()+(ns?'':pNote+rqA+gapAlert(m))+
   (ns?nsLine:cards+`<section class="card"><div class="ch"><h2>Từng người</h2></div><div class="grid g2">${pc}</div><p class="note">Chi chung chia theo tỷ lệ của kỳ (mặc định 50/50), Chi tiêu cá nhân tính theo người chi. Còn lại = phần Cost đã phân bổ − đã chi − đã chuyển sang Saving.</p></section>`)+
   todo;
 }
@@ -983,30 +1055,30 @@ function vBudget(){
   const pi=v=>X.income>0?pct(v/X.income):'—';
   const donutItems=X.cost.map(r=>({label:r.cat.name,value:r.plan,color:COST_COLORS[r.cat.id]}));
   const costCards=X.cost.map(r=>{const c=r.cat;
-    const per=`<div class="pt-wrap"><table class="pt"><thead><tr><th></th><th>Phân bổ</th><th>Chi + chuyển</th><th>Còn lại</th></tr></thead><tbody>${PEOPLE.map(p=>`<tr><th>${esc(p)}</th><td>${vnd(r.per[p].alloc)}</td><td>${vnd(r.per[p].spent+r.per[p].moved)}</td><td class="${r.per[p].remaining<0?'tone-bad':''}"><b>${vnd(r.per[p].remaining)}</b></td></tr>`).join('')}</tbody></table></div>`;
+    const per=`<div class="pt-wrap"><table class="pt"><thead><tr><th></th><th>Phân bổ</th><th>Chi + chuyển</th><th>Còn lại</th></tr></thead><tbody>${PEOPLE.map(p=>`<tr><th>${esc(p)}</th><td>${vnd(r.per[p].alloc)}${r.per[p].recv?`<div class="note">+${vnd(r.per[p].recv)} từ Saving</div>`:''}</td><td>${vnd(r.per[p].spent+r.per[p].moved)}</td><td class="${r.per[p].remaining<0?'tone-bad':''}"><b>${vnd(r.per[p].remaining)}</b></td></tr>`).join('')}</tbody></table></div>`;
     const gap=r.allocated-r.plan;
-    return `<section class="card"><div class="ch"><h3>${esc(c.name)}</h3>${kindTag(c)}</div>
-    <div class="kpi"><div class="kv ${r.remaining<0?'tone-bad':''}">${vnd(r.remaining)}</div><div class="ks">còn lại theo phân bổ</div></div>${meter(r.allocated>0?(r.spent+r.moved)/r.allocated:null)}
-    <div class="cline" style="margin-top:10px"><span>Đã phân bổ</span><span>${vnd(r.allocated)}</span><span>Đã chi (cả hai)</span><span>${vnd(r.spent)}</span>${r.moved?`<span>Đã chuyển sang Saving</span><span>${vnd(r.moved)}</span>`:''}<span><b>Còn lại</b></span><span class="${r.remaining<0?'tone-bad':''}"><b>${vnd(r.remaining)}</b></span><span>Ngân sách thiết lập</span><span>${vnd(r.plan)}${r.rate!=null?' · đã dùng '+pct(r.rate):''}</span><span>Cách chia</span><span>${splitText(c)}</span></div>
-    ${per}
+    const rq=reqOpen().filter(q=>q.to==='COST:'+c.id&&q.month===m);
+    const rqHtml=rq.map(q=>`<div class="card rc-warn small" style="margin:8px 0"><b>Chuyển tiền từ Saving, chờ xác nhận</b><div>${esc(fundName(q.from))} → ${esc(c.name)}${q.cperson?' · phần của '+q.cperson:''}: <b>${vnd(q.amount)}</b></div><div class="note">${q.code} · tạo ${dmy(q.date)} · tiền của ${esc(q.person)}${q.note?' · '+esc(q.note):''}. Tiền chưa vào Cost, quỹ chưa bị trừ.</div>${isMgr()?`<div class="acts" style="margin-top:6px"><button class="btn btn-sm btn-primary" data-act="req-ok" data-id="${q.id}">Xác nhận đã chuyển</button><button class="btn btn-sm" data-act="req-no" data-id="${q.id}">Hủy yêu cầu</button></div>`:''}</div>`).join('');
+    const gotHtml=r.rv.length?`<div class="note" style="margin-top:6px"><b>Từ Saving (không tính vào thu nhập tháng):</b> ${r.rv.map(t=>`${dmy(t.date)} +${vnd(t.amount)} từ ${esc(fundName(t.from))}${t.cperson?' · phần của '+t.cperson:''}`).join('; ')}</div>`:'';
+    return `<section class="card" id="cc-${c.id}"><div class="ch"><h3>${esc(c.name)}</h3>${kindTag(c)}${rq.length?'<span class="badge" title="Yêu cầu chờ xác nhận">'+rq.length+'</span>':''}</div>${rqHtml}
+    <div class="kpi"><div class="kv ${r.remaining<0?'tone-bad':''}">${vnd(r.remaining)}</div><div class="ks">còn lại theo phân bổ${r.recv?' và tiền từ Saving':''}</div></div>${meter(r.allocated+r.recv>0?(r.spent+r.moved)/(r.allocated+r.recv):null)}
+    <div class="cline" style="margin-top:10px"><span>Đã phân bổ</span><span>${vnd(r.allocated)}</span>${r.recv?`<span>Từ Saving (đã xác nhận)</span><span>${vnd(r.recv)}</span>`:''}<span>Đã chi (cả hai)</span><span>${vnd(r.spent)}</span>${r.moved?`<span>Đã chuyển sang Saving</span><span>${vnd(r.moved)}</span>`:''}<span><b>Còn lại</b></span><span class="${r.remaining<0?'tone-bad':''}"><b>${vnd(r.remaining)}</b></span><span>Ngân sách thiết lập</span><span>${vnd(r.plan)}${r.rate!=null?' · đã dùng '+pct(r.rate):''}</span><span>Cách chia</span><span>${splitText(c)}</span></div>
+    ${per}${gotHtml}
     ${r.plan>0||r.allocated>0?`<div class="note" style="margin-top:6px">Phân bổ so với ngân sách: ${gap===0?'khớp':gap<0?'thiếu '+vnd(-gap):'dư '+vnd(gap)}</div>`:''}
-    <div class="acts" style="margin-top:8px"><button class="btn btn-sm" data-act="ledger" data-id="${c.id}">Nhật ký chi</button>${canLog()?`<button class="btn btn-sm" data-act="exp-add" data-cat="${c.id}">Ghi chi</button>`:''}${isMgr()?`<button class="btn btn-sm" data-act="cost-move" data-cat="${c.id}">Chuyển phần dư sang Saving</button>`:''}</div></section>`;}).join('');
+    <div class="acts" style="margin-top:8px"><button class="btn btn-sm" data-act="ledger" data-id="${c.id}">Nhật ký chi</button>${canLog()?`<button class="btn btn-sm" data-act="exp-add" data-cat="${c.id}">Ghi chi</button>`:''}${isMgr()?`<button class="btn btn-sm" data-act="cost-move" data-cat="${c.id}">Chuyển phần dư sang Saving</button>${m===curP()?`<button class="btn btn-sm" data-act="withdraw" data-to="${c.id}">Nhận tiền từ Saving</button>`:''}`:''}</div></section>`;}).join('');
   const savCards=X.sav.map(r=>{const c=r.cat;
-    const outLbl=c.id==='S_NO'?'Đã trả nợ hoặc chuyển đi trong kỳ':c.id==='S_WED'?'Đã chi hoặc chuyển đi trong kỳ':'Đã chuyển sang quỹ khác trong kỳ';
+    const outLbl=c.id==='S_NO'?'Đã trả nợ, rút hoặc chuyển đi trong kỳ':'Đã chi, rút hoặc chuyển đi trong kỳ';
     const outs=(r.outM.length||r.inM.length)?`<ul class="list" style="margin-top:6px">${r.inM.map(o=>`<li><span><span class="code">${o.code}</span> ${esc(o.title)}<div class="note">${dmy(o.d)}</div></span><b>+${vnd(o.amount)}</b></li>`).join('')}${r.outM.map(o=>`<li><span><span class="code">${o.code}</span> ${esc(o.title)}${o.dx?' · '+o.dx:''}<div class="note">${dmy(o.d)}</div></span><b>−${vnd(o.amount)}</b></li>`).join('')}</ul>`:'';
     return `<section class="card"><div class="ch"><h3>${esc(c.name)}</h3>${kindTag(c)}</div>
     <div class="cline"><span>Cách chia</span><span>${splitText(c)}</span><span>Dự kiến phân bổ kỳ này</span><span>${vnd(r.plan)}</span><span>Bằng % thu nhập kỳ</span><span>${pi(r.plan)}</span><span>Đã phân bổ kỳ này</span><span>${vnd(r.allocated)}</span>${r.pending>0?`<span>Đã phân bổ, chờ xác nhận</span><span class="tone-warn">${vnd(r.pending)}</span>`:''}${r.target?`<span>Mục tiêu</span><span>${vnd(r.target)} · ${pct(r.progress)}</span>`:''}</div>
     <h4 class="rec-h">Số dư ${mLabel(m)}</h4>
     <div class="cline rec"><span>Số dư đầu kỳ</span><span>${vnd(r.openM)}</span><span>+ Đã xác nhận tích lũy</span><span>${vnd(r.confirmed)}</span>${r.inMsum>0?`<span>+ Chuyển vào từ quỹ khác</span><span>${vnd(r.inMsum)}</span>`:''}<span>− ${outLbl}</span><span>${r.spendable?vnd(r.spentM):'Không có'}</span><span><b>= Số dư cuối kỳ</b></span><span><b>${vnd(r.closeM)}</b></span></div>
     ${r.closeM!==r.balance?`<div class="note">Số dư hiện tại (tính đến nay): <b>${vnd(r.balance)}</b></div>`:''}${outs}
-    ${r.target?meter(r.progress,''):''}<div class="acts" style="margin-top:10px"><button class="btn btn-sm" data-act="sav-detail" data-id="${c.id}">Nhật ký vào – ra</button></div></section>`;}).join('');
-  return head('Ngân sách tháng',`${mLabel(m)} · ${pRange(m)}. Cost của kỳ bắt đầu từ 0: còn lại = đã phân bổ − đã chi − đã chuyển sang Saving. Không mang Cost từ kỳ trước sang.`,mgr(`<button class="btn btn-primary" data-act="nav" data-view="thiet-lap">Thiết lập kỳ này</button>`))+
+    ${r.target?meter(r.progress,''):''}<div class="acts" style="margin-top:10px"><button class="btn btn-sm" data-act="sav-detail" data-id="${c.id}">Nhật ký vào – ra</button>${mgr(`<button class="btn btn-sm" data-act="withdraw" data-cat="${c.id}">Rút / chi từ quỹ</button>`)}</div></section>`;}).join('');
+  return head('Ngân sách tháng',`${mLabel(m)} · ${pRange(m)}. Cost của kỳ bắt đầu từ 0: còn lại = đã phân bổ + nhận từ Saving (đã xác nhận) − đã chi − đã chuyển sang Saving. Không mang Cost từ kỳ trước sang.`,mgr(`<button class="btn btn-primary" data-act="nav" data-view="thiet-lap">Thiết lập kỳ này</button>`))+
   `<section class="card"><div class="ch"><h2>Cost · tỷ trọng ngân sách chi tiêu</h2><span class="small muted">Tổng ${vnd(X.costPlan)}</span></div>
     <div class="donut-wrap">${donut(donutItems,'Ngân sách Cost',vnd(X.costPlan))}<div style="flex:1;min-width:220px"><ul class="list">${X.cost.map(r=>`<li><span class="legend" style="margin:0"><span><i style="background:${COST_COLORS[r.cat.id]}"></i>${esc(r.cat.name)}</span></span><span class="row"><b>${vnd(r.plan)}</b><span class="muted small" style="min-width:64px;text-align:right">${X.costPlan>0?pct(r.plan/X.costPlan):'—'} Cost</span><span class="small" style="min-width:80px;text-align:right"><b>${pi(r.plan)}</b> thu nhập</span></span></li>`).join('')}</ul><div class="note" style="margin-top:6px">Tổng Cost = <b>${pi(X.costPlan)}</b> thu nhập thực nhận trong kỳ (${vnd(X.income)}).</div></div></div></section>
   <div class="grid g2">${costCards}</div>
-  <section class="card"><div class="ch"><h2>Saving · kế hoạch tích lũy</h2><span class="small muted">Dự kiến ${vnd(X.savPlan)} = ${pi(X.savPlan)} thu nhập · không phải ngân sách chi tiêu</span></div>
-    <div class="sbar" style="margin:4px 0">${X.sav.filter(r=>r.plan>0).map((r,i)=>`<i style="width:${r.plan/X.savPlan*100}%;background:var(--sav);opacity:${1-i*0.25}" title="${esc(r.cat.name)} ${vnd(r.plan)}"></i>`).join('')}</div>
-    <div class="legend">${X.sav.map((r,i)=>`<span><i style="background:var(--sav);opacity:${1-i*0.25}"></i>${esc(r.cat.name)} <b>${vnd(r.plan)}</b> · ${pi(r.plan)} thu nhập</span>`).join('')}</div></section>
   <div class="grid g3">${savCards}</div>`;
 }
 
@@ -1048,7 +1120,9 @@ function setupPreview(){
     const lines=planKeys(c.id).map(k=>{const a=al[k]||0,plan=vals[k]||0,gap=a-plan,who=k.indexOf(':')>0?k.split(':')[1]+': ':'';
       const t=gap===0?(a>0?'<span class="tone-good">khớp</span>':''):gap<0?'<span class="tone-bad">thiếu '+vnd(-gap)+'</span>':'<span class="tone-warn">dư '+vnd(gap)+'</span>';
       const btn=gap!==0&&a>0?` <button type="button" class="btn btn-sm" data-act="plan-use" data-key="${esc(k)}">Dùng số đã phân bổ</button>`:'';
-      return `<div class="note">${who}đã phân bổ ${vnd(a)}${t?' · '+t:''}${btn}</div>`;}).join('');
+      const pp=c.split==='personal'?k.split(':')[1]:null,sv=c.kind==='cost'?savIn(UI.month,c.id,pp):0,sw=c.kind==='cost'&&UI.month===curP()?savWait(c.id,pp):0;
+      const svl=sv||sw?`<div class="note">${who}Từ Saving: ${sv?'<b>+'+vnd(sv)+'</b> đã xác nhận':''}${sv&&sw?' · ':''}${sw?'chờ xác nhận '+vnd(sw)+' ở Ngân sách tháng':''} <span class="muted">(không phải thu nhập tháng, không tính vào đã phân bổ)</span></div>`:'';
+      return `<div class="note">${who}đã phân bổ ${vnd(a)}${t?' · '+t:''}${btn}</div>${svl}`;}).join('');
     el.innerHTML=`${sh(c,vals)}${lines}`;});
   const tot=ids=>sum(ids.flatMap(c=>planKeys(c.id)).map(k=>vals[k]||0));
   const a=$('#sum-cost'),b=$('#sum-sav');if(a)a.textContent='Tổng '+vnd(tot(COSTS));if(b)b.textContent='Tổng '+vnd(tot(SAVINGS));
@@ -1148,12 +1222,12 @@ function vSaving(){
   const done=A('allocations').filter(a=>cat(a.catId).kind==='saving'&&a.confirmed).sort((a,b)=>a.date<b.date?1:-1).slice(0,6);
   const card=r=>{const c=r.cat;
     return `<section class="card"><div class="ch"><h3>${esc(c.name)}</h3>${kindTag(c)}</div><div class="kpi"><div class="kv">${vnd(r.balance)}</div><div class="ks">đã tích lũy thực tế (số dư)</div></div>${r.target?meter(r.progress,''):''}
-    <div class="cline" style="margin-top:8px">${r.target?`<span>Mục tiêu · tiến độ</span><span>${vnd(r.target)} · ${pct(r.progress)}</span>`:''}<span>Cách chia</span><span>${splitText(c)}</span><span>Phân bổ kỳ này</span><span>${vnd(r.allocated)}</span><span>Chờ xác nhận chuyển vào quỹ</span><span>${vnd(r.pending)}</span><span>Đóng góp của Nhi</span><span>${vnd(r.contrib.Nhi)}</span><span>Đóng góp của Thế Anh</span><span>${vnd(r.contrib['Thế Anh'])}</span>${c.id==='S_WED'?`<span>Đã chi từ quỹ này</span><span>${vnd(sum(A('expenses').filter(e=>e.catId==='S_WED').map(e=>e.amount)))}</span>`:''}${tIn2(c.id)?`<span>Đã nhận từ quỹ khác</span><span>${vnd(tIn2(c.id))}</span>`:''}${tOut2(c.id)?`<span>Đã chuyển sang quỹ khác</span><span>${vnd(tOut2(c.id))}</span>`:''}${c.id==='S_NO'?`<span>Đã dùng trả nợ</span><span>${vnd(S.debtPays.filter(x=>!x.voided).reduce((s,x)=>s+x.amount,0))}</span>`:''}</div>
-    <div class="acts" style="margin-top:8px"><button class="btn btn-sm" data-act="sav-detail" data-id="${c.id}">Nhật ký vào – ra</button>${isMgr()?`<button class="btn btn-sm" data-act="nav" data-view="thiet-lap">Đổi số tiền và mục tiêu</button>`:''}</div></section>`;};
+    <div class="cline" style="margin-top:8px">${r.target?`<span>Mục tiêu · tiến độ</span><span>${vnd(r.target)} · ${pct(r.progress)}</span>`:''}<span>Cách chia</span><span>${splitText(c)}</span><span>Phân bổ kỳ này</span><span>${vnd(r.allocated)}</span><span>Chờ xác nhận chuyển vào quỹ</span><span>${vnd(r.pending)}</span><span>Đóng góp của Nhi</span><span>${vnd(r.contrib.Nhi)}</span><span>Đóng góp của Thế Anh</span><span>${vnd(r.contrib['Thế Anh'])}</span>${c.id==='S_WED'?`<span>Đã chi từ quỹ này</span><span>${vnd(sum(A('expenses').filter(e=>e.catId==='S_WED').map(e=>e.amount)))}</span>`:''}${tIn2(c.id)?`<span>Đã nhận từ quỹ khác</span><span>${vnd(tIn2(c.id))}</span>`:''}${tOut2(c.id)?`<span>Đã rút, chi hoặc chuyển đi</span><span>${vnd(tOut2(c.id))}</span>`:''}${c.id==='S_NO'?`<span>Đã dùng trả nợ</span><span>${vnd(S.debtPays.filter(x=>!x.voided).reduce((s,x)=>s+x.amount,0))}</span>`:''}</div>
+    <div class="acts" style="margin-top:8px"><button class="btn btn-sm" data-act="sav-detail" data-id="${c.id}">Nhật ký vào – ra</button>${isMgr()?`<button class="btn btn-sm" data-act="withdraw" data-cat="${c.id}">Rút / chi từ quỹ</button><button class="btn btn-sm" data-act="nav" data-view="thiet-lap">Đổi số tiền và mục tiêu</button>`:''}</div></section>`;};
   return head('Saving và Nợ','Theo dõi tiền tích lũy và khoản nợ. Số phân bổ chỉ tăng quỹ thực tế sau khi người quản lý xác nhận tiền đã chuyển vào quỹ.')+
   `<div class="grid g2">${X.sav.filter(r=>r.cat.id!=='S_RIENG').map(card).join('')}${PEOPLE.map(p=>{const q=rieng(m,p);return `<section class="card"><div class="ch"><h3>Tiết kiệm riêng · ${esc(p)}</h3>${kindTag(cat('S_RIENG'))}</div><div class="kpi"><div class="kv">${vnd(q.bal)}</div><div class="ks">số dư hiện tại của ${esc(p)}</div></div>${q.target?meter(q.progress,''):''}
-    <div class="cline" style="margin-top:8px">${q.target?`<span>Mục tiêu · tiến độ</span><span>${vnd(q.target)} · ${pct(q.progress)}</span>`:`<span>Mục tiêu</span><span>Chưa đặt</span>`}<span>Dự kiến dành kỳ này</span><span>${vnd(q.plan)}</span><span>Đã phân bổ kỳ này</span><span>${vnd(q.allocated)}</span><span>Chờ xác nhận chuyển vào quỹ</span><span>${vnd(q.pending)}</span>${q.tin?`<span>Đã nhận từ quỹ khác</span><span>${vnd(q.tin)}</span>`:''}${q.tout?`<span>Đã chuyển sang quỹ khác</span><span>${vnd(q.tout)}</span>`:''}</div>
-    <div class="acts" style="margin-top:8px"><button class="btn btn-sm" data-act="ledger" data-id="S_RIENG" data-person="${esc(p)}">Nhật ký vào – ra</button>${isMgr()?`<button class="btn btn-sm" data-act="nav" data-view="thiet-lap">Đổi số tiền và mục tiêu</button>`:''}</div></section>`;}).join('')}</div>
+    <div class="cline" style="margin-top:8px">${q.target?`<span>Mục tiêu · tiến độ</span><span>${vnd(q.target)} · ${pct(q.progress)}</span>`:`<span>Mục tiêu</span><span>Chưa đặt</span>`}<span>Dự kiến dành kỳ này</span><span>${vnd(q.plan)}</span><span>Đã phân bổ kỳ này</span><span>${vnd(q.allocated)}</span><span>Chờ xác nhận chuyển vào quỹ</span><span>${vnd(q.pending)}</span>${q.tin?`<span>Đã nhận từ quỹ khác</span><span>${vnd(q.tin)}</span>`:''}${q.tout?`<span>Đã rút, chi hoặc chuyển đi</span><span>${vnd(q.tout)}</span>`:''}</div>
+    <div class="acts" style="margin-top:8px"><button class="btn btn-sm" data-act="ledger" data-id="S_RIENG" data-person="${esc(p)}">Nhật ký vào – ra</button>${isMgr()?`<button class="btn btn-sm" data-act="withdraw" data-fund="S_RIENG:${esc(p)}">Rút / chi từ quỹ</button><button class="btn btn-sm" data-act="nav" data-view="thiet-lap">Đổi số tiền và mục tiêu</button>`:''}</div></section>`;}).join('')}</div>
   <section class="card"><div class="ch"><h2>Chờ xác nhận chuyển vào quỹ</h2>${isMgr()&&pend.length?`<button class="btn btn-sm btn-primary" data-act="confirm-all">Xác nhận tất cả (${pend.length})</button>`:''}</div>
     <ul class="list">${pend.map(a=>`<li><span><span class="code">${a.code}</span> ${esc(cat(a.catId).name)}${a.person&&cat(a.catId).split==='personal'?' · '+a.person:''}<div class="note">Từ ${a.incomeId} · ${dmy(a.date)}</div></span><span class="row"><b>${vnd(a.amount)}</b>${mgr(`<button class="btn btn-sm btn-primary" data-act="confirm" data-id="${a.id}">Xác nhận đã chuyển</button>`)}</span></li>`).join('')||'<li class="muted">Không có khoản nào chờ xác nhận.</li>'}</ul>
     ${done.length?`<h3 style="margin-top:12px">Đã xác nhận gần đây</h3><ul class="list">${done.map(a=>`<li><span><span class="code">${a.code}</span> ${esc(cat(a.catId).name)}${a.person&&cat(a.catId).split==='personal'?' · '+a.person:''}<div class="note">${a.confirmedAt?'Xác nhận '+a.confirmedAt:'Số dư mẫu đã xác nhận'}</div></span><span class="row"><b>${vnd(a.amount)}</b>${mgr(`<button class="btn btn-sm" data-act="unconfirm" data-id="${a.id}">Bỏ xác nhận</button>`)}</span></li>`).join('')}</ul>`:''}</section>
@@ -1174,9 +1248,10 @@ function debtSection(){
 }
 function transSection(){
   const L=S.sTransfers.slice().reverse();
-  return `<section class="card" id="trans-sec"><div class="ch"><h2>Chuyển giữa các quỹ</h2>${mgr(`<button class="btn btn-sm btn-primary" data-act="transfer">Chuyển quỹ</button>`)}</div>
-  <p class="note">Chuyển tiền từ quỹ này sang quỹ khác (kể cả giữa quỹ của Nhi và Thế Anh) không phải thu nhập và không phải chi tiêu, nên không vào nhật ký thu - chi. Tổng Saving không đổi.</p>
-  <ul class="list">${L.map(t=>`<li class="${t.voided?'voided':''}"><span><span class="code">${t.code}</span> ${dmy(t.date)} · ${esc(fundName(t.from))} → ${esc(fundName(t.to))}<div class="note">${t.from.slice(0,5)==='COST:'?'Phần dư '+mLabel(t.month)+' · ':''}Tiền của ${t.person}${t.note?' · '+esc(t.note):''}${t.voided?' · Hủy: '+esc(t.voidReason):''}</div></span><span class="row"><b>${vnd(t.amount)}</b>${!t.voided?mgr(`<button class="btn btn-sm btn-danger" data-act="void" data-kind="transfer" data-id="${t.id}">Hủy</button>`):''}</span></li>`).join('')||'<li class="muted">Chưa có lần chuyển nào.</li>'}</ul></section>`;
+  const rqs=reqOpen().map(q=>`<li><span><span class="code">${q.code}</span> ${esc(fundName(q.from))} → ${esc(tDest(q))} <span class="tag">Chờ xác nhận</span><div class="note">Tiền của ${esc(q.person)}${q.cperson?' · phần của '+q.cperson:''} · tạo ${dmy(q.date)} · xác nhận ở thẻ Cost trong Ngân sách tháng${q.note?' · '+esc(q.note):''}</div></span><span class="row"><b>${vnd(q.amount)}</b>${isMgr()?`<button class="btn btn-sm" data-act="req-open" data-cat="${q.to.slice(5)}">Mở Ngân sách tháng</button><button class="btn btn-sm" data-act="req-no" data-id="${q.id}">Hủy yêu cầu</button>`:''}</span></li>`).join('');
+  return `<section class="card" id="trans-sec"><div class="ch"><h2>Rút, chi và chuyển quỹ</h2>${mgr(`<span class="row"><button class="btn btn-sm btn-primary" data-act="withdraw">Rút / chi từ quỹ</button><button class="btn btn-sm" data-act="transfer">Chuyển quỹ</button></span>`)}</div>
+  <p class="note"><b>Rút / chi từ quỹ</b> là đường ra của Saving: đưa tiền sang <b>Cost</b> (tạo yêu cầu, xác nhận ở thẻ Cost thì tiền mới vào và quỹ mới bị trừ) hoặc <b>chi trực tiếp</b> cho một mục đích (trừ quỹ ngay). <b>Chuyển quỹ</b> là đổi chỗ giữa các quỹ Saving, hoặc chuyển phần dư Cost sang Saving. Các thao tác này không phải thu nhập nên không vào Nhật ký thu - chi. Muốn sửa thì Hủy và ghi lại.</p>
+  <ul class="list">${rqs}${L.map(t=>`<li class="${t.voided?'voided':''}"><span><span class="code">${t.code}</span> ${dmy(t.date)} · ${esc(fundName(t.from))} → ${esc(tDest(t))} <span class="tag">${tKind(t)}</span><div class="note">${t.from.slice(0,5)==='COST:'?'Phần dư '+mLabel(t.month)+' · ':(tToCost(t)?'Vào Cost '+mLabel(t.month)+(t.cperson?' · phần của '+t.cperson:'')+(t.reqCode?' · từ '+t.reqCode:'')+' · ':'')}Tiền của ${esc(t.person)}${t.note?' · '+esc(t.note):''}${t.voided?' · Hủy: '+esc(t.voidReason):''}</div></span><span class="row"><b>${vnd(t.amount)}</b>${!t.voided?mgr(`<button class="btn btn-sm btn-danger" data-act="void" data-kind="transfer" data-id="${t.id}">Hủy</button>`):''}</span></li>`).join('')||(rqs?'':'<li class="muted">Chưa có lần rút, chi hay chuyển nào.</li>')}</ul></section>`;
 }
 
 
@@ -1187,7 +1262,7 @@ function savLedger(catId){
   A('allocations').filter(a=>a.catId===catId&&a.confirmed).forEach(a=>L.push({d:a.date,n:a.n,kind:'Tích lũy (đã xác nhận)',code:a.code,desc:'Từ khoản thu '+a.incomeId+(a.person&&c.split==='personal'?' · '+a.person:''),amt:a.amount}));
   if(catId==='S_WED')A('expenses').filter(e=>e.catId==='S_WED').forEach(e=>L.push({d:e.date,n:e.n,kind:'Đã chi',code:e.code,desc:e.title+(e.proposalId?' · '+e.proposalId:''),amt:-e.amount}));
   if(catId==='S_NO')A('debtPays').forEach(t=>L.push({d:t.date,n:t.n,kind:'Đã trả nợ',code:t.code,desc:'Trả cho '+byId('debts',t.debtId).lender,amt:-t.amount}));
-  A('sTransfers').forEach(t=>{if(fundCat(t.to)===catId)L.push({d:t.date,n:t.n,kind:'Chuyển vào',code:t.code,desc:'Từ '+fundName(t.from),amt:t.amount});if(fundCat(t.from)===catId)L.push({d:t.date,n:t.n,kind:'Chuyển ra',code:t.code,desc:'Sang '+fundName(t.to),amt:-t.amount});});
+  A('sTransfers').forEach(t=>{if(fundCat(t.to)===catId)L.push({d:t.date,n:t.n,kind:'Chuyển vào',code:t.code,desc:'Từ '+fundName(t.from),amt:t.amount});if(fundCat(t.from)===catId)L.push({d:t.date,n:t.n,kind:tKind(t).replace('Chuyển quỹ','Chuyển ra'),code:t.code,desc:(tToOut(t)?tDest(t):'Sang '+tDest(t))+(t.note?' · '+t.note:''),amt:-t.amount});});
   L.sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:a.n-b.n);
   let b=0;return L.map(r=>{b+=r.amt;return Object.assign({bal:b},r);});
 }
@@ -1196,7 +1271,7 @@ function savDetail(catId){
   const inT=sum(L.filter(r=>r.amt>0).map(r=>r.amt)),outT=-sum(L.filter(r=>r.amt<0).map(r=>r.amt));
   const rows=L.slice().reverse().map(r=>`<tr><td>${r.d==='0000-00-00'?'—':dmy(r.d)}</td><td>${r.kind}</td><td class="code">${r.code}</td><td>${esc(r.desc)}</td><td class="num">${r.amt>0?vnd(r.amt):''}</td><td class="num ${r.amt<0?'tone-bad':''}">${r.amt<0?vnd(-r.amt):''}</td><td class="num"><b>${vnd(r.bal)}</b></td></tr>`).join('');
   const k=savContrib(catId);
-  openModal(c.name+' · chi tiết',`<div class="nums">${kpi('Tổng đã vào quỹ',vnd(inT),'Số dư đầu kỳ, tích lũy đã xác nhận và tiền chuyển vào')}${kpi('Tổng đã chi ra',vnd(outT),catId==='S_NO'?'Trả nợ thực tế và chuyển sang quỹ khác':catId==='S_WED'?'Chi đám cưới và chuyển sang quỹ khác':'Các lần chuyển sang quỹ khác')}${kpi('Số dư còn lại',vnd(savBal(catId)),'= vào − ra')}</div>
+  openModal(c.name+' · chi tiết',`<div class="nums">${kpi('Tổng đã vào quỹ',vnd(inT),'Số dư đầu kỳ, tích lũy đã xác nhận và tiền chuyển vào')}${kpi('Tổng đã chi ra',vnd(outT),catId==='S_NO'?'Trả nợ thực tế, rút vào Cost, chi trực tiếp và chuyển quỹ':catId==='S_WED'?'Chi đám cưới, rút vào Cost, chi trực tiếp và chuyển quỹ':'Rút vào Cost, chi trực tiếp và chuyển sang quỹ khác')}${kpi('Số dư còn lại',vnd(savBal(catId)),'= vào − ra')}</div>
     ${c.split!=='only'||true?`<p class="small muted" style="margin:8px 0 0">Đóng góp: Nhi ${vnd(k.Nhi)} · Thế Anh ${vnd(k['Thế Anh'])} (chưa trừ khoản đã chi)</p>`:''}
     ${tbl(['Ngày','Loại','Mã','Nội dung',{t:'Vào'},{t:'Ra'},{t:'Số dư'}],rows)}
     ${pend.length?`<p class="small muted"><b>Đã phân bổ, chưa xác nhận (chưa tính vào số dư):</b> ${pend.map(a=>a.code+' '+vnd(a.amount)).join(' · ')}</p>`:''}`,'',true);
@@ -1215,6 +1290,7 @@ function vGuide(){
     <li>Cần chi: Thế Anh gửi đề xuất. Nhi duyệt hoặc từ chối, rồi xác nhận giải ngân khi đã đưa tiền.</li>
     <li>Khoản chi thực tế (kể cả khi giải ngân) được ghi một lần và hiện tự động ở <b>Nhật ký thu - chi</b>.</li>
     <li>Saving: sau khi chuyển tiền vào quỹ thật, Nhi xác nhận ở <b>Saving và Nợ</b>. Khi trả nợ cho người cho vay, ghi một khoản trả nợ thực tế.</li>
+    <li><b>Đường ra của Saving</b> (Saving và Nợ → Rút / chi từ quỹ): chuyển vào Cost theo 2 bước, tạo yêu cầu rồi xác nhận ở thẻ Cost trong Ngân sách tháng, chỉ khi xác nhận quỹ mới bị trừ và Cost mới tăng. Chi trực tiếp cho một mục đích (đám cưới, xây nhà...) thì trừ quỹ ngay. Không phải thu nhập nên không vào Nhật ký thu - chi.</li>
     <li><b>Đối soát dòng tiền</b>: mỗi ngày kê khai tiền thật ở từng nguồn (tiền mặt, tài khoản…) thuộc quỹ nào, xem theo nguồn tiền hoặc theo quỹ, rồi bấm "Lưu kết quả đối soát". Muốn dò khoản chưa ghi thì tìm ở <b>Nhật ký thu - chi</b>.</li></ol></section>
   <section class="card guide"><h2>Quy tắc đã áp dụng</h2><ul>
     <li>Cost là tiền để chi tiêu, Saving là tiền để tích lũy. Hai nhóm tách riêng trong giao diện và cách tính. Tiết kiệm không phải chi phí, và chi từ quỹ đám cưới không tính vào ngân sách Cost.</li>
@@ -1336,6 +1412,38 @@ function voidForm(kind,id,back){
 }
 
 /* Chuyển tiền giữa các quỹ Saving */
+function flashCard(id){const el=document.getElementById(id);if(el){el.scrollIntoView({block:'center'});el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');}}
+/* Rút / chi từ quỹ Saving: một biểu mẫu cho các đường ra */
+function withdrawForm(opt){
+  opt=opt||{};const cur=curP();
+  const fund=opt.fund||(opt.cat&&FUNDS.find(k=>fundCat(k)===opt.cat))||'S_RIENG:Nhi';
+  const pendOf=k=>sum(reqOpen().filter(r=>r.from===k||(k==='S_NO'&&fundCat(r.from)==='S_NO')).map(r=>r.amount));
+  const fo=FUNDS.filter(k=>fundCat(k)!=='S_NO').map(k=>`<option value="${k}"${k===fund?' selected':''}>${esc(fundName(k))} · ${fundShow(k)}${pendOf(k)?' (chờ rút '+vnd(pendOf(k))+')':''}</option>`).join('')+`<option value="S_NO"${opt.cat==='S_NO'?' selected':''}>Tiết kiệm trả nợ (quỹ chung) · còn ${vnd(savBal('S_NO'))}</option>`;
+  const co=COSTS.map(c=>{const r=costRow(cur,c);return `<option value="${c.id}"${opt.to===c.id?' selected':''}>${esc(c.name)} · đang còn ${vnd(r.remaining)}</option>`;}).join('');
+  const body=`<div class="grid2">${fsl('from','Rút từ quỹ',fo)}${fsl('person','Phần của ai (bắt buộc với quỹ đám cưới và quỹ trả nợ)',opts([['','—']].concat(PEOPLE.map(p=>[p,p])),''))}</div>
+  ${fsl('dest','Tiền đi đâu',opts([['cost','Chuyển vào Cost (để chi tiêu trong '+mLabel(cur)+')'],['out','Chi trực tiếp cho một mục đích'],['fund','Chuyển sang quỹ Saving khác']],'cost'))}
+  <div id="wd-cost" class="grid2">${fsl('catId','Hạng mục Cost nhận tiền',co,'Chưa trừ tiền ngay: yêu cầu hiện ở đúng thẻ này trong Ngân sách tháng để xác nhận.')}<div id="wd-cp">${fsl('cperson','Phần của ai trong hạng mục này',opts([['','Chọn người']].concat(PEOPLE.map(p=>[p,p])),''),'Chỉ cần với hạng mục tính theo từng người, ví dụ Chi tiêu cá nhân.')}</div></div>
+  <div id="wd-out" hidden>${fld('purpose','Mục đích chi',`<input id="f-purpose" type="text" list="wd-pu" placeholder="Ví dụ: Đám cưới, Xây nhà, Gia đình, Công việc" autocomplete="off"><datalist id="wd-pu">${['Đám cưới','Xây nhà','Gia đình','Công việc'].map(x=>`<option value="${x}">`).join('')}</datalist>`,'Gõ tự do. Mục đích sẽ hiện ở sổ chi tiết vào – ra của quỹ.')}</div>
+  <div class="grid2">${fmoney('amount','Số tiền')}${fin('date','Ngày',TODAY,'date')}</div>${fld('note','Ghi chú',`<input id="f-note" type="text">`)}
+  <p class="small" id="wd-live"></p>
+  <p class="small muted">Chuyển vào Cost: tạo yêu cầu, tiền chỉ vào Cost và trừ khỏi quỹ sau khi bấm Xác nhận ở thẻ Cost (Ngân sách tháng). Chi trực tiếp: trừ quỹ ngay. Không phải thu nhập nên không vào Nhật ký thu - chi.</p>`;
+  formModal('Rút / chi từ quỹ Saving',body,'Ghi lại',v=>{
+    if(v.dest==='fund'){setTimeout(()=>transferForm(v.from),0);return;}
+    const e=ops.withdraw(v);if(e)return e;
+    if(v.dest==='cost'){const id=UI.flash;UI.flash='';toast('Đã tạo yêu cầu. Hãy xác nhận ở thẻ Cost đang sáng.');queueSave();navTo('ngan-sach');setTimeout(()=>flashCard(id),40);return null;}
+    return done('Đã ghi. Đã trừ khỏi quỹ.');},true);
+  const f=$('#m-form'),g=id=>document.getElementById(id);
+  const live=()=>{
+    const from=g('f-from').value,dest=g('f-dest').value,amt=pm(g('f-amount').value),c=cat(g('f-catId').value);
+    g('wd-cost').hidden=dest!=='cost';g('wd-out').hidden=dest!=='out';
+    g('wd-cp').hidden=!(c&&c.split==='personal');
+    const bal=from==='S_NO'?savBal('S_NO'):savBal(fundCat(from),fundPerson(from)),pend=pendOf(from);
+    let t='Quỹ còn '+vnd(bal)+(pend?' (đang chờ rút '+vnd(pend)+')':'')+(amt?' → sau khi rút còn <b class="'+(bal-pend-amt<0?'tone-bad':'')+'">'+vnd(bal-pend-amt)+'</b>':'')+'.';
+    if(dest==='cost'&&c){const r=costRow(cur,c);t+=' '+esc(c.name)+' đang còn '+vnd(r.remaining)+(amt?' → sau khi xác nhận <b>'+vnd(r.remaining+amt)+'</b>':'')+'.';}
+    g('wd-live').innerHTML=t;
+  };
+  bindMoney(f);f.addEventListener('input',live);f.addEventListener('change',live);live();
+}
 function transferForm(pre){
   const co=(sel)=>`<optgroup label="Phần dư Cost ${mLabel(UI.month)}">${COSTS.map(c=>{const r=costRow(UI.month,c);return `<option value="COST:${c.id}"${'COST:'+c.id===sel?' selected':''}>Dư ${esc(c.name)} · ${c.split==='personal'?'còn '+vnd(r.remaining)+' (cả hai)':'còn '+vnd(r.remaining)}</option>`;}).join('')}</optgroup>`;
   const fo=(sel,withCost)=>(withCost?co(pre):'')+`<optgroup label="Quỹ Saving">`+FUNDS.filter(k=>fundCat(k)!=='S_NO').map(k=>`<option value="${k}"${k===sel?' selected':''}>${esc(fundName(k))} · ${fundShow(k)}</option>`).join('')+`<option value="S_NO"${sel==='S_NO'?' selected':''}>Tiết kiệm trả nợ (quỹ chung) · còn ${vnd(savBal('S_NO'))}</option></optgroup>`;
@@ -1366,7 +1474,7 @@ const NAV=[
 const VIEWS={'tong-quan':vDash,'thu-nhap':vIncome,'ngan-sach':vBudget,'thiet-lap':vSetup,'de-xuat':vProp,'nhat-ky':vJournal,'saving':vSaving,'doi-soat':vRecon,'huong-dan':vGuide};
 const allowed=v=>!!VIEWS[v]&&(v!=='thiet-lap'||isMgr());
 function badge(id){
-  const n=isMgr()?{'thiet-lap':startDue()?1:0,'de-xuat':S.proposals.filter(p=>p.approval==='pending').length+S.proposals.filter(p=>payStatus(p)==='wait').length+advOpen().length,'thu-nhap':A('incomes').filter(i=>unalloc(i)>0).length,'saving':A('allocations').filter(a=>cat(a.catId).kind==='saving'&&!a.confirmed).length,'doi-soat':rcNeed()}[id]:0;
+  const n=isMgr()?{'ngan-sach':reqOpen().length,'thiet-lap':startDue()?1:0,'de-xuat':S.proposals.filter(p=>p.approval==='pending').length+S.proposals.filter(p=>payStatus(p)==='wait').length+advOpen().length,'thu-nhap':A('incomes').filter(i=>unalloc(i)>0).length,'saving':A('allocations').filter(a=>cat(a.catId).kind==='saving'&&!a.confirmed).length,'doi-soat':rcNeed()}[id]:0;
   return n?`<span class="badge" aria-label="${n} mục cần xử lý">${n}</span>`:'';
 }
 function render(){
@@ -1410,6 +1518,11 @@ const ACT={
   debtpay:()=>isMgr()?debtPayForm():toast(needMgr(),true),
   transfer:()=>isMgr()?transferForm():toast(needMgr(),true),
   'cost-move':b=>isMgr()?transferForm('COST:'+b.dataset.cat):toast(needMgr(),true),
+  withdraw:b=>isMgr()?withdrawForm({cat:b.dataset.cat||'',fund:b.dataset.fund||'',to:b.dataset.to||''}):toast(needMgr(),true),
+  'req-ok':b=>{const q=(S.sReq||[]).find(x=>x.id===b.dataset.id);confirmBox('Xác nhận đã chuyển',q?`<p>Xác nhận đã chuyển <b>${vnd(q.amount)}</b> từ ${esc(fundName(q.from))} vào ${esc(cat(q.to.slice(5)).name)}${q.cperson?' (phần của '+q.cperson+')':''}.</p><p class="small muted" style="margin-top:6px">Quỹ Saving giảm và Cost tăng đúng số này, ghi ngày hôm nay (${dmy(TODAY)}).</p>`:'','Xác nhận đã chuyển',()=>{const e=ops.confirmReq(b.dataset.id);if(e)return e;done('Đã xác nhận. Tiền đã vào Cost, quỹ Saving đã trừ.');return null;});},
+  'req-no':b=>{const e=ops.cancelReq(b.dataset.id);e?toast(e,true):done('Đã hủy yêu cầu. Số dư không đổi.');},
+  'req-open':b=>{UI.month=curP();navTo('ngan-sach');setTimeout(()=>flashCard('cc-'+b.dataset.cat),40);},
+  'go-budget':()=>{UI.month=curP();navTo('ngan-sach');},
   refund:b=>(isMgr()||S.settings.followerLogExpense)?refundForm(byId('expenses',b.dataset.id)):toast('Chỉ người quản lý ghi hoàn ứng.',true),
   'debt-add':()=>debtForm(null),
   'debt-edit':b=>isMgr()?debtForm(byId('debts',b.dataset.id)):toast(needMgr(),true),
@@ -1625,7 +1738,7 @@ function rcEvents(k){
   if(cat(c).kind==='cost'){
     A('expenses').filter(e=>e.catId===c).forEach(e=>ev.push(e.date));
     A('allocations').filter(a=>a.catId===c).forEach(a=>ev.push(a.date));
-    A('sTransfers').filter(t=>t.from==='COST:'+c).forEach(t=>ev.push(t.date));
+    A('sTransfers').filter(t=>t.from==='COST:'+c||t.to==='COST:'+c).forEach(t=>ev.push(t.date));
   }else{
     A('allocations').filter(a=>a.catId===c&&a.confirmed&&(!p||a.person===p)).forEach(a=>ev.push(a.date));
     const hit=f=>f&&f.slice(0,5)!=='COST:'&&fundCat(f)===c&&(!p||fundPerson(f)===p);
@@ -2051,6 +2164,7 @@ function lgRows(){
   const pOk=x=>!LG.person||LG.person==='split'||x.person===LG.person;
   if(c.kind==='cost'){
     S.expenses.filter(e=>e.catId===c.id&&(LG.showVoid||!e.voided)&&pOk(e)).forEach(e=>rows.push({d:e.date,n:e.n,code:e.code,kind:'Chi',title:e.title,person:e.person,amt:-e.amount,note:e.note+(e.advance?' · Tạm ứng'+(e.advClosed?' (đã chốt)':' (chưa chốt)'):''),dx:e.proposalId||'',voided:!!e.voided,why:e.voidReason,eid:e.id}));
+    A('sTransfers').filter(t=>t.to==='COST:'+c.id&&(!LG.person||LG.person==='split'||(t.cperson||t.person)===LG.person)).forEach(t=>rows.push({d:t.date,n:t.n,code:t.code,kind:'Nhận từ Saving',title:'Nhận từ '+fundName(t.from)+(t.cperson?' · phần của '+t.cperson:''),person:t.cperson||t.person,amt:t.amount,note:t.note,dx:''}));
     A('sTransfers').filter(t=>t.from==='COST:'+c.id&&pOk(t)).forEach(t=>rows.push({d:t.date,n:t.n,code:t.code,kind:'Chuyển dư',title:'Chuyển phần dư '+mLabel(t.month)+' sang '+fundName(t.to),person:t.person,amt:-t.amount,note:t.note,dx:''}));
   }else{
     savLedger(c.id).filter(r=>r.d!=='0000-00-00').forEach(r=>{
